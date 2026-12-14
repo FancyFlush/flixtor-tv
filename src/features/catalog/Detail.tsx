@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show } from 'solid-js';
 import { createQuery } from '@tanstack/solid-query';
 import { useSearchParams, useNavigate } from '@solidjs/router';
 import { Column, Row } from '@solidtv/solid/primitives';
@@ -51,7 +51,24 @@ export function DetailPage() {
   const currentSeason = () => season() ?? viewing()?.episode?.season ?? seasons()[0];
   const initial = () => detail() ? resumeEpisode(detail()!, viewing()) : undefined;
   const saved = () => !!title() && app.data.libraries[app.profileId()]?.favorites.some(t => titleKey(t) === titleKey(title()!));
-  createEffect(() => { app.setStage(displayTitle()); });
+  let artworkRequest: AbortController | undefined;
+  onCleanup(() => artworkRequest?.abort());
+  const artworkSelectionKey = () => {
+    const identity = params.tmdb ? `tmdb:${params.tmdb}` : params.imdb ? `imdb:${params.imdb}` : params.title ? `title:${params.title}` :
+      displayTitle() ? app.artworkKey(displayTitle()!) : '';
+    return `${identity}:${displayTitle() ? 'ready' : 'pending'}`;
+  };
+  createEffect(on(artworkSelectionKey, key => {
+    artworkRequest?.abort();
+    const selectedTitle = displayTitle();
+    if (!key || key.endsWith(':pending') || !selectedTitle) { app.setStage(undefined); return; }
+    const request = new AbortController(); artworkRequest = request;
+    void app.selectArtwork(selectedTitle, request.signal).catch(error => {
+      if (request.signal.aborted) return;
+      app.setStage({ poster: selectedTitle.poster, backdrop: selectedTitle.backdrop });
+      app.notify(error instanceof Error ? `TMDB artwork unavailable; using existing artwork. ${error.message}` : 'TMDB artwork unavailable; using existing artwork.');
+    });
+  }));
   const start = (episode?: Episode | null, resume = true) => app.run(async () => {
     const data = detail(); if (!data) return;
     navigate('/player'); await app.playback!.start(data, episode, undefined, resume);

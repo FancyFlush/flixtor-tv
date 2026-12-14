@@ -4,11 +4,23 @@ import { test, expect, type Page } from '@playwright/test';
 async function activate(page: Page, name: string | RegExp) { const control = page.getByRole('button', { name }).first(); await control.focus(); await page.keyboard.press('Enter'); }
 async function home(page: Page) { await page.goto('/'); await activate(page, 'My profile'); await expect(page).toHaveURL(/home/); }
 async function openTestSeries(page: Page) { await activate(page, 'TV shows'); await activate(page, 'The Test Series'); }
+async function playFirstEpisode(page: Page) {
+  const focused = page.locator('button[data-focused="true"]');
+  await expect(focused).toHaveText(/^(Play|Season 1|1\. Chapter 1)$/);
+  if (await focused.innerText() === 'Play') {
+    await page.keyboard.press('ArrowDown'); await expect(focused).toHaveText('Season 1');
+  }
+  if (await focused.innerText() === 'Season 1') {
+    await page.keyboard.press('ArrowDown'); await expect(focused).toHaveText('1. Chapter 1');
+  }
+  await expect(focused).toHaveText('1. Chapter 1');
+  await page.keyboard.press('Enter');
+}
 
 test('remote profiles → detail → episode → player → settings → back', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
   await home(page); await openTestSeries(page); await expect(page).toHaveURL(/detail/);
-  await activate(page, '1. Chapter 1'); await expect(page).toHaveURL(/player/);
+  await playFirstEpisode(page); await expect(page).toHaveURL(/player/);
   await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeAttached();
   await activate(page, 'Settings');
   await expect(page.getByRole('button', { name: /settings, Video quality/ })).toBeAttached();
@@ -17,8 +29,22 @@ test('remote profiles → detail → episode → player → settings → back', 
   await page.keyboard.press('Escape'); await expect(page).toHaveURL(/detail/);
   expect(errors).toEqual([]);
 });
+test('OK pauses and resumes playback by default', async ({ page }) => {
+  await home(page); await openTestSeries(page);
+  await page.locator('button').filter({ hasText: '1. Chapter 1' }).first().evaluate(element => (element as HTMLButtonElement).click());
+  const focused = page.locator('button[data-focused="true"]');
+  await expect(page).toHaveURL(/player/);
+  await expect(focused).toHaveText('Pause');
+  await page.waitForTimeout(3500);
+  await page.keyboard.press('Enter');
+  await expect(focused).toHaveText('Play');
+  await expect(page.getByRole('button', { name: /settings, Video quality/ })).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(focused).toHaveText('Pause');
+  await expect(page.getByRole('button', { name: /settings, Video quality/ })).toHaveCount(0);
+});
 test('Back hides visible player controls, then exits on the second press', async ({ page }) => {
-  await home(page); await openTestSeries(page); await activate(page, '1. Chapter 1');
+  await home(page); await openTestSeries(page); await playFirstEpisode(page);
   const settings = page.getByRole('button', { name: 'Settings', exact: true });
   await expect(settings).toBeVisible();
   await page.keyboard.press('Escape'); await expect(settings).toBeHidden();
@@ -45,8 +71,12 @@ test('Anime source URL can be changed and reset in main Settings', async ({ page
   await activate(page, 'Reset Anime source URL');
   await expect.poll(async () => page.evaluate(() => JSON.parse(localStorage.getItem('flixtor-fixture:app')!).animeBaseUrl)).toBe('https://hianime.fm');
 });
+test('metadata API credentials are not offered in browser preview', async ({ page }) => {
+  await home(page); await activate(page, 'Settings'); await activate(page, 'Metadata');
+  await expect(page.getByRole('button', { name: 'API credentials can only be stored securely in the Android app.' })).toBeAttached();
+});
 test('hidden player controls map D-pad left and right to ten-second seeks', async ({ page }) => {
-  await home(page); await page.evaluate(() => sessionStorage.removeItem('flixtor-fixture:playerSeeks')); await openTestSeries(page); await activate(page, '1. Chapter 1');
+  await home(page); await page.evaluate(() => sessionStorage.removeItem('flixtor-fixture:playerSeeks')); await openTestSeries(page); await playFirstEpisode(page);
   const timeline = page.getByRole('slider', { name: 'Seek', exact: true, includeHidden: true });
   await page.waitForTimeout(3500); await expect(timeline).toBeHidden();
   await page.keyboard.press('ArrowRight');
@@ -70,7 +100,7 @@ test('hidden player controls map D-pad left and right to ten-second seeks', asyn
   expect((await seeks())[3].position - (await seeks())[3].from).toBeLessThan(62_000);
 });
 test('timeline seeks automatically after three seconds without an OK press', async ({ page }) => {
-  await home(page); await page.evaluate(() => sessionStorage.removeItem('flixtor-fixture:playerSeeks')); await openTestSeries(page); await activate(page, '1. Chapter 1');
+  await home(page); await page.evaluate(() => sessionStorage.removeItem('flixtor-fixture:playerSeeks')); await openTestSeries(page); await playFirstEpisode(page);
   const timeline = page.getByRole('slider', { name: 'Seek', exact: true });
   await timeline.focus(); await expect(timeline).toBeFocused();
   const original = Number(await timeline.inputValue());
@@ -84,7 +114,7 @@ test('timeline seeks automatically after three seconds without an OK press', asy
   expect(Math.abs(seek.position - target)).toBeLessThan(1000);
 });
 test('player seek buttons jump one minute and repeat while OK is held', async ({ page }) => {
-  await home(page); await openTestSeries(page); await activate(page, '1. Chapter 1');
+  await home(page); await openTestSeries(page); await playFirstEpisode(page);
   await page.evaluate(() => sessionStorage.removeItem('flixtor-fixture:playerSeeks'));
   const forward = page.getByRole('button', { name: '+1 minute', exact: true });
   await forward.focus(); await page.keyboard.press('Enter');
@@ -97,7 +127,7 @@ test('player seek buttons jump one minute and repeat while OK is held', async ({
   expect(second.position).toBe(120_000);
 });
 test('subtitle settings offer three sizes and appearances and persist both sync directions', async ({ page }) => {
-  await home(page); await openTestSeries(page); await activate(page, '1. Chapter 1');
+  await home(page); await openTestSeries(page); await playFirstEpisode(page);
   await activate(page, 'Settings'); await activate(page, /settings, Subtitles/);
   await expect(page.getByRole('button', { name: /subtitle settings, Subtitle track/ })).toBeAttached();
   await activate(page, 'Text size');
@@ -112,7 +142,7 @@ test('subtitle settings offer three sizes and appearances and persist both sync 
   expect(profile).toMatchObject({ subtitleSize: 'large', subtitleAppearance: 'outline', subtitleDelay: 0 });
 });
 test('playback settings switch between fill screen and native aspect ratio', async ({ page }) => {
-  await home(page); await openTestSeries(page); await activate(page, '1. Chapter 1');
+  await home(page); await openTestSeries(page); await playFirstEpisode(page);
   await activate(page, 'Settings'); await activate(page, /settings, Video fit/);
   await activate(page, 'Fill screen');
   await expect.poll(async () => page.evaluate(() => JSON.parse(localStorage.getItem('flixtor-fixture:app')!).profiles[0].videoFit)).toBe('fill');
@@ -141,7 +171,7 @@ test('detail remote selects an episode before playback', async ({ page }) => {
   await expect(focused).toHaveText('2. Chapter 2');
 });
 test('player arrows navigate transport and episodes without seeking', async ({ page }) => {
-  await home(page); await openTestSeries(page); await activate(page, '1. Chapter 1');
+  await home(page); await openTestSeries(page); await playFirstEpisode(page);
   const focused = page.locator('button[data-focused="true"]');
   await expect(focused).toHaveText('Settings');
   await page.keyboard.press('ArrowLeft'); await expect(focused).toHaveText('Episodes');
@@ -172,7 +202,7 @@ for (const height of [1080, 720]) test(`remote reaches skip and undo through tim
     libraries: { default: { favorites: [], viewing: [] } }, fit: { horizontal: 5, vertical: 5 },
     skip: { 'mark:t:1:1:1': JSON.stringify([{ id: 'intro', type: 'intro', typeId: 'intro', start: 0, end: 60_000 }]) },
   })));
-  await home(page); await openTestSeries(page); await activate(page, '1. Chapter 1');
+  await home(page); await openTestSeries(page); await playFirstEpisode(page);
   const focused = page.locator('button[data-focused="true"]');
   await expect(focused).toHaveText('Settings');
   await page.keyboard.press('ArrowUp'); await expect(page.getByRole('slider', { name: 'Seek' })).toBeFocused();
@@ -189,14 +219,14 @@ for (const height of [1080, 720]) test(`remote reaches skip and undo through tim
 test('playback failure retry closes modal and account action leaves player', async ({ page }) => {
   await home(page); await openTestSeries(page);
   await page.evaluate(() => localStorage.setItem('flixtor-fixture:httpOverrides', JSON.stringify({ '/ajax/v4/e/1/1/1': { status: 502, body: '' } })));
-  await activate(page, '1. Chapter 1');
+  await playFirstEpisode(page);
   await expect(page.getByRole('dialog', { name: 'Playback unavailable' })).toBeAttached();
   await page.evaluate(() => localStorage.removeItem('flixtor-fixture:httpOverrides'));
   await activate(page, /Try again/); await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeAttached();
   await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await expect(page).toHaveURL(/detail/);
   await page.evaluate(() => localStorage.setItem('flixtor-fixture:httpOverrides', JSON.stringify({ '/ajax/v4/e/1/1/1': { status: 502, body: '' } })));
-  await activate(page, '1. Chapter 1');
+  await playFirstEpisode(page);
   await activate(page, /Check account in Settings/); await expect(page).toHaveURL(/settings\/account/);
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });

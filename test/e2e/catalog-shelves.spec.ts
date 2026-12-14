@@ -98,6 +98,13 @@ test('browse grid lays out poster rows without overlap', async ({ page }) => {
   expect(nextRowBox!.y).toBeGreaterThanOrEqual(firstBox!.y + firstBox!.height - 2);
 });
 
+test('movie browse falls back to Cinemeta when the provider catalogue fails', async ({ page }) => {
+  await setup(page, { '/show/movies?ajax=1&page=1&sort=latest': { status: 503, body: '{}' } });
+  await activate(page, 'Movies');
+  await expect(page.getByRole('button', { name: 'Popular Movie 9', exact: true })).toBeAttached();
+  await expect(page.getByText(/Showing Cinemeta catalogue results/)).toBeAttached();
+});
+
 test('movie, TV, and anime browse grids share the saved poster size', async ({ page }) => {
   await setup(page, {
     '/show/movies?ajax=1&page=1&sort=latest': { body: cards('Sized', 1, 30) },
@@ -378,6 +385,8 @@ test('search field accepts spaces without the global key handler suppressing rep
   expect(spaceDefaultPrevented).toBe(false);
   await field.fill('Northbound');
   await page.keyboard.press('Space');
+  await page.waitForTimeout(400);
+  await expect(field).toHaveValue('Northbound ');
   await page.keyboard.type('Test');
   await expect(field).toHaveValue('Northbound Test');
 });

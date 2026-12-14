@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { directedMovies, matchMovie, movieOf, parseMovieMetadata, TmdbService, tvOf } from '../src/services/tmdb';
+import { directedMovies, fillArtwork, matchMovie, movieOf, parseMovieMetadata, randomBackdrop, TmdbService, tvOf } from '../src/services/tmdb';
 import type { Platform } from '../src/platform/platform';
 import { tmdbFixture } from './tmdb-fixtures';
 const raw = { id: 42, title: 'The Movie', release_date: '2020-01-01', imdb_id: 'tt1234567', vote_average: 8, vote_count: 500 };
@@ -37,6 +37,37 @@ it('uses daily and weekly TMDB trending endpoints and paginates monthly discover
   expect(monthly.titles[0]).toMatchObject({ id: 'tmdb:55', name: 'Monthly Show', type: 'series' });
   expect(call.mock.calls[1][1].url).toContain('/discover/tv');
   expect(call.mock.calls[1][1].url).toContain('sort_by=popularity.desc');
+});
+it('chooses a stable best poster and exposes all TMDB backdrops for rotating selections', async () => {
+  const call = vi.fn(async (_method: string, request: { url: string }) => ({
+    status: 200,
+    body: JSON.stringify({
+      posters: [
+        { file_path: '/lower-rated.jpg', vote_average: 6, vote_count: 100, width: 1200, height: 1800 },
+        { file_path: '/best-rated.jpg', vote_average: 8, vote_count: 20, width: 500, height: 750 },
+        { file_path: '/best-resolution.jpg', vote_average: 8, vote_count: 20, width: 1000, height: 1500 },
+      ],
+      backdrops: [{ file_path: '/backdrop-1.jpg' }, { file_path: '/backdrop-2.jpg' }],
+    }),
+  }));
+  const service = new TmdbService({ call } as unknown as Platform);
+  const result = await service.images({ type: 'movie', tmdbId: 603, name: 'The Matrix', year: '1999' });
+  expect(result).toEqual({
+    tmdbId: 603,
+    poster: 'https://image.tmdb.org/t/p/w500/best-resolution.jpg',
+    backdrops: ['https://image.tmdb.org/t/p/w1280/backdrop-1.jpg', 'https://image.tmdb.org/t/p/w1280/backdrop-2.jpg'],
+  });
+  expect(new URL(call.mock.calls[0][1].url).pathname).toBe('/3/movie/603/images');
+  expect(new URL(call.mock.calls[0][1].url).searchParams.get('include_image_language')).toBe('en,null');
+});
+it('rotates a selected media backdrop while keeping its best poster stable', () => {
+  const choices = ['tmdb-1', 'tmdb-2'];
+  expect(randomBackdrop(choices, 'tmdb-1', () => 0)).toBe('tmdb-2');
+  expect(randomBackdrop(['only-image'], 'only-image', () => 0)).toBe('only-image');
+  const selected = fillArtwork({ poster: 'provider-poster', backdrop: 'provider-backdrop' }, {
+    poster: 'best-tmdb-poster', backdrop: 'tmdb-2',
+  });
+  expect(selected).toEqual({ poster: 'best-tmdb-poster', backdrop: 'tmdb-2' });
 });
 it('supports year-scoped popular discovery', async () => {
   const call = vi.fn(async (_method: string, request: { url: string }) => ({

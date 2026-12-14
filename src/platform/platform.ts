@@ -1,7 +1,7 @@
 import { ServiceError } from '../domain/models';
 
 export interface HttpRequest {
-  client: 'flixtor' | 'anime' | 'introdb' | 'aniskip' | 'updates' | 'report' | 'public' | 'tmdb';
+  client: 'flixtor' | 'anime' | 'introdb' | 'aniskip' | 'updates' | 'report' | 'public' | 'tmdb' | 'trakt' | 'omdb';
   url: string; method?: 'GET' | 'POST'; headers?: Record<string, string>; body?: string;
 }
 export interface HttpResponse { status: number; body: string; location?: string }

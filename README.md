@@ -6,6 +6,10 @@ Run `npm ci` then `npm start`, and open the displayed loopback URL. Browser deve
 
 Sign in under Settings → Account. Browser service cookies stay in the local server's memory, isolated per browser session; they survive page reloads but require signing in again after restarting the server. Android continues using its encrypted native session. Server-side VIP, capacity and access restrictions still apply; live mode never substitutes fixture data when a request fails.
 
+## Metadata sources
+
+TMDB remains configured by the app build (`TV_TMDB_TOKEN`); the app does not currently support TMDB account sign-in. Movie and TV browsing falls back from TMDB to the existing catalogue, then Cinemeta, configured Trakt trending results, and saved results. On Android, a Trakt client ID can optionally refine popular-title ordering and an OMDb API key can fill missing metadata. Add or remove them under **Settings → Metadata**. They are encrypted with Android Keystore and stay on that device; they are not included in browser storage, logs, or build configuration. Trakt/OMDb settings are unavailable in browser preview. These are API credentials, not TMDB account credentials.
+
 `npm run typecheck`, `npm test`, `npm run build`, and `npm run test:e2e` cover live transport, cookie isolation/sign-out, media URL rewriting, real browser video playback, and the explicit fixture test mode. The production Android bundle excludes both browser adapters and fixture payloads.
 
 Native Kotlin / Compose for TV app. Sky-inspired blue glass surfaces, seven household profiles with optional PINs, catalogue/search, seasons, phone QR pairing, email/password sign-in, profile-specific My List and Continue Watching, autoplay of the next episode, IntroDB skip segments with manual marking and contribution, an in-player episode list with watched progress, and Media3 HLS playback with custom remote controls. No WebView.
@@ -107,7 +111,7 @@ Access errors distinguish required sign-in, expired sessions, VIP restrictions, 
 
 ## Releases and problem reports
 
-GitHub Actions verifies unit tests, lint, debug builds, and notification tests. A successful push to `main` builds with the existing release key and updates the `main-latest` prerelease for the in-app updater. Stable `vMAJOR.MINOR.PATCH` tags publish `flixtor.apk`, the `app-release.apk` compatibility alias, and `release.json`; metadata targets the alias so older 1.0 updaters can install it. CI version codes are `1000 + GITHUB_RUN_NUMBER`; commit SHA is embedded in the APK. Configure repository secrets `TV_KEYSTORE_BASE64`, `TV_STORE_PASSWORD`, `TV_KEY_PASSWORD`, `TV_KEY_ALIAS`, `TV_TMDB_TOKEN`, and optionally `TV_INTRODB_API_KEY` to enable contributing skip timestamps from release builds. Keys never belong in the source tree. Keep the original private key backed up.
+GitHub Actions verifies unit tests, lint, debug builds, and notification tests. A successful push to `main` builds with the existing release key and updates the `main-latest` prerelease for the in-app updater. Stable `vMAJOR.MINOR.PATCH` tags publish `flixtor.apk`, the `app-release.apk` compatibility alias, and `release.json`; metadata targets the alias so older 1.0 updaters can install it. CI version codes are `1000 + GITHUB_RUN_NUMBER`; commit SHA is embedded in the APK. Configure repository secrets `TV_KEYSTORE_BASE64`, `TV_STORE_PASSWORD`, `TV_KEY_PASSWORD`, and `TV_KEY_ALIAS`. CI maps `TMDB_READ_ACCESS_TOKEN` to `TV_TMDB_TOKEN`, falling back to `TMBD_API_KEY`, then the legacy `TV_TMDB_TOKEN` secret. Optionally set `TV_INTRODB_API_KEY` to enable contributing skip timestamps from release builds. Keys never belong in the source tree. Keep the original private key backed up.
 
 After a successful `main` push, the updater checks both the latest stable release and `main-latest`, and offers the newer compatible build. Stable release tags continue to publish separately. Updates use the same release signing key, so existing release installations update in place without uninstalling; Android still requires the user to confirm installation.
 
@@ -153,7 +157,7 @@ On both an ONN Google TV device and Chromecast with Google TV: browse, search, o
 
 Movie discovery uses TMDB for credits, studios, trending/rated movies, and recommendations. Configure `TV_TMDB_TOKEN` in ignored `.env` with a free personal API key or Read Access Token. The native host and loopback development bridge attach the credential only to TMDB API calls. It never enters frontend bundles; a dedicated revocable credential is appropriate because APK configuration can be extracted. About includes required attribution and the unmodified official logo.
 
-`tools/build_release.py` reads local `TV_` settings automatically. Direct Gradle invocations still require exported environment variables. The current local build defaults to version `1.0.4` / code `1004`; the earlier emulator update test used `1.0.1` / code `1001`, and projector acceptance remains separate.
+`tools/build_release.py` reads local `TV_` settings automatically. Direct Gradle invocations still require exported environment variables. The current local build defaults to version `1.0.5` / code `1005`; the earlier emulator update test used `1.0.1` / code `1001`, and projector acceptance remains separate.
 
 Details support cast, directors, production studios, and related movies. People search separates acting from directing credits. Discovery titles resolve FlixTor availability independently; metadata failures do not block already resolved provider titles. Movie sorting learns wire values from provider controls. The current guest response is a capacity notice, so live VIP ordering must still be checked with an authenticated device.
 

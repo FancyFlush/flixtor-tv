@@ -246,28 +246,41 @@ export function Catalog() {
       ...(genre() ? [{ id: 'genre-movies', label: `${genre()} Movies`, titles: genreMovies.data || [] }, { id: 'genre-series', label: `${genre()} Series`, titles: genreSeries.data || [] }] : []),
     ].filter(shelf => shelf.titles.length);
     const fallback = !curated.length ? (home.data || []).map(shelf => ({ ...shelf, id: `provider:${shelf.label}` })) : [];
-    return [...personalized, ...resume, ...(curated.length ? curated : fallback)];
+    return [...personalized, ...resume, ...(curated.length ? curated : fallback)]
+      .map(shelf => ({ ...shelf, titles: shelf.titles.map(title => app.applyArtwork(title)) }));
   });
-  const titles = createMemo(() => destination() === 'list' ? library()?.favorites || [] : destination() === 'continue' ? distinctTitles([continuing().map(v => v.title)]) : distinctTitles(remote.data?.pages.map(page => page.titles) || []));
+  const titles = createMemo(() => (destination() === 'list' ? library()?.favorites || [] : destination() === 'continue' ? distinctTitles([continuing().map(v => v.title)]) : distinctTitles(remote.data?.pages.map(page => page.titles) || []))
+    .map(title => app.applyArtwork(title)));
   const [highlighted, setHighlighted] = createSignal<HomeTitle>();
   const [availabilityMessage, setAvailabilityMessage] = createSignal('');
   const [checkingId, setCheckingId] = createSignal('');
   const [availabilityFailure, setAvailabilityFailure] = createSignal<ContentOperation>();
   let availabilityRequest: AbortController | undefined;
+  let artworkRequest: AbortController | undefined;
   let dwell: ReturnType<typeof setTimeout> | undefined;
   function highlight(title: HomeTitle) { clearTimeout(dwell); dwell = setTimeout(() => { setHighlighted(title); setAvailabilityMessage(''); }, 250); }
   createEffect(on(filterKey, () => { clearTimeout(dwell); setHighlighted(undefined); availabilityRequest?.abort(); setAvailabilityFailure(undefined); setAvailabilityMessage(''); setCheckingId(''); }));
   onCleanup(() => clearTimeout(dwell));
   onCleanup(() => availabilityRequest?.abort());
+  onCleanup(() => artworkRequest?.abort());
   const hero = () => highlighted() || shelves()[0]?.titles[0];
   const playableHero = () => { const value = hero(); return value && !isDiscovery(value) ? value : undefined; };
   const heroDetail = createQuery(() => ({ queryKey: ['detail', playableHero() ? titleKey(playableHero()!) : '', app.profileId(), app.authRevision(), ...(playableHero()?.source === 'HIANIME' ? [app.data.animeBaseUrl] : [])],
     enabled: destination() === 'home' && !!playableHero(), queryFn: ({ signal }) => playableHero()!.source === 'HIANIME' ? app.anime.detail(playableHero()!, signal) : app.flixtor.detail(playableHero()!, signal), retry: false }));
-  createEffect(() => {
-    if (destination() === 'search') return;
-    const title = highlighted() || (destination() === 'home' ? heroDetail.data?.title || hero() : titles()[0]);
-    app.setStage(title ? { poster: title.poster, backdrop: title.backdrop } : undefined);
-  });
+  const stageTitle = () => destination() === 'search' ? undefined
+    : destination() === 'home' ? highlighted() || heroDetail.data?.title || hero()
+      : highlighted() || titles()[0];
+  createEffect(on(() => stageTitle() ? app.artworkKey(stageTitle()!) : '', key => {
+    artworkRequest?.abort();
+    const title = stageTitle();
+    if (!key || !title) { app.setStage(undefined); return; }
+    const request = new AbortController(); artworkRequest = request;
+    void app.selectArtwork(title, request.signal).catch(error => {
+      if (request.signal.aborted) return;
+      app.setStage({ poster: title.poster, backdrop: title.backdrop });
+      app.notify(error instanceof Error ? `TMDB artwork unavailable; using existing artwork. ${error.message}` : 'TMDB artwork unavailable; using existing artwork.');
+    });
+  }));
   const [delayed, setDelayed] = createSignal(false);
   createEffect(() => {
     const fetching = destination() === 'home' ? home.isFetching || discoveryQueries().some(query => query.isFetching) || genreMovies.isFetching || genreSeries.isFetching : remote.isFetching;
@@ -480,8 +493,19 @@ function SearchResults(props: { mode: SearchMode; switchMode(mode: SearchMode, q
   }));
   onCleanup(() => { clearTimeout(previewTimer); clearTimeout(backdropTimer); });
   let field: FieldHandle | undefined, timer: ReturnType<typeof setTimeout> | undefined;
-  createEffect(on(() => [props.query, props.mode] as const, ([value]) => { clearTimeout(timer); setDraft(value); setFirstEntityFocus(''); }));
-  const change = (value: string) => { setDraft(value); clearTimeout(timer); timer = setTimeout(() => props.change(value.trim().slice(0, 64)), 300); };
+  createEffect(on(() => [props.query, props.mode] as const, ([value]) => {
+    clearTimeout(timer);
+    if (value !== draft().trim()) setDraft(value);
+    setFirstEntityFocus('');
+  }));
+  const change = (value: string) => {
+    setDraft(value);
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const query = value.trim().slice(0, 64);
+      if (query !== props.query) props.change(query);
+    }, 300);
+  };
   const label = () => props.mode === 'anime' ? 'Search anime' : props.mode === 'people' ? 'Search actors and directors' : props.mode === 'studios' ? 'Search production studios' : 'Search films and TV shows';
   const switchMode = (mode: SearchMode) => { if (mode === props.mode) return; clearTimeout(timer); props.switchMode(mode, draft().trim().slice(0, 64)); };
   const submit = (value = draft()) => {

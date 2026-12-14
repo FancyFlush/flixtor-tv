@@ -24,9 +24,12 @@ export function publicUrl(value: string) {
 }
 function scopeUrl(value: string, client: HttpRequest['client']) {
   const url = publicUrl(value);
-  const hosts: Partial<Record<HttpRequest['client'], string>> = { flixtor: 'flixtor.to', introdb: 'api.introdb.app', aniskip: 'api.aniskip.com', tmdb: 'api.themoviedb.org', updates: 'github.com' };
+  const hosts: Partial<Record<HttpRequest['client'], string>> = { flixtor: 'flixtor.to', introdb: 'api.introdb.app', aniskip: 'api.aniskip.com', tmdb: 'api.themoviedb.org', updates: 'github.com', trakt: 'api.trakt.tv', omdb: 'www.omdbapi.com' };
   const host = hosts[client];
-  if (!['flixtor', 'anime', 'introdb', 'aniskip', 'updates', 'public', 'tmdb'].includes(client) || host && url.hostname !== host) throw new Error('ACCESS');
+  if (!['flixtor', 'anime', 'introdb', 'aniskip', 'updates', 'public', 'tmdb', 'trakt', 'omdb'].includes(client) || host && url.hostname !== host) throw new Error('ACCESS');
+  if (client === 'trakt' && (!url.pathname.match(/^\/(movies|shows)\/trending$/)
+      || !url.searchParams.get('page')?.match(/^(?:[1-9]\d?|100)$/) || url.searchParams.get('limit') !== '18')) throw new Error('ACCESS');
+  if (client === 'omdb' && (url.pathname !== '/' || !url.searchParams.get('i')?.match(/^tt\d{7,10}$/) || url.searchParams.has('apikey'))) throw new Error('ACCESS');
   return url;
 }
 function safeHeaders(value: Record<string, string> = {}) {

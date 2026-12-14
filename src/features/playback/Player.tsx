@@ -203,7 +203,7 @@ export function PlayerPage() {
           <Timeline width={safeWidth()} onUp={() => restoreFocus('player-skip')} />
           <view width={safeWidth()} height={100} forwardFocus={1}><Glass width={Math.min(safeWidth(), 960)} height={96} radius={48} />
             <Row x={16} y={14} width={Math.min(safeWidth(), 960) - 32} height={68} gap={18}>
-              <Button label={e()?.playing ? 'Pause' : 'Play'} icon={e()?.playing ? 'pause' : 'play'} iconOnly primary width={76} action={() => run(() => player.command(e()?.playing ? 'pause' : 'play'))} />
+              <Button label={e()?.playing ? 'Pause' : 'Play'} icon={e()?.playing ? 'pause' : 'play'} iconOnly primary width={76} autofocus action={() => run(() => player.command(e()?.playing ? 'pause' : 'play'))} />
               <Button label="−1 minute" icon="rewind" iconOnly width={76} quiet holdSeek={-1} action={() => run(() => player.seekBy(-60_000))} />
               <Button label="+1 minute" icon="forward" iconOnly width={76} quiet holdSeek={1} action={() => run(() => player.seekBy(60_000))} />
               <Show when={state.detail?.episodes.length}><Button label="Episodes" id="player-episodes" icon="episodes" width={210} quiet action={() => player.menu('episodes')} /></Show>

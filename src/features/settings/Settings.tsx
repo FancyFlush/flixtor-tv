@@ -17,13 +17,34 @@ export function Settings() {
   const section = () => location.pathname.split('/')[2] || '';
   const p = () => app.profile()!;
   const account = createQuery(() => ({ queryKey: ['account', app.authRevision()], queryFn: ({ signal }) => app.flixtor.account(signal), retry: false }));
+  const apiCredentials = createQuery(() => ({ queryKey: ['api-credentials'], queryFn: () => app.platform.call<{ trakt: boolean; omdb: boolean }>('api-credentials.status'), retry: false }));
   const accountLabel = () => account.isPending ? 'Checking account…' : account.isError || account.data === 'UNAVAILABLE' ? 'Account unavailable' : account.data === 'VIP' ? 'VIP active' : account.data === 'SIGNED_IN' ? 'Signed in · VIP unverified' : account.data === 'EXPIRED' ? 'Membership expired' : 'Guest';
   narratePage(() => 'Settings', () => `${p()?.name || ''}. ${accountLabel()}`);
   const run = app.run;
   const input = async (label: string, current: string, save: (value: string) => Promise<unknown>, secret = false) => { const value = await app.input(label, current, secret); if (value !== null) await save(value); };
+  const setApiCredential = (name: 'trakt' | 'omdb', label: string) => run(async () => {
+    if (app.host.platform !== 'android') throw new Error('Secure API credentials are only available in the Android app.');
+    const value = await app.input(label, '', true);
+    if (value === null) return;
+    if (!value.trim()) throw new Error('A credential is required.');
+    await app.platform.call('api-credentials.set', { name, value: value.trim() });
+    app.trakt.clearCache(); app.omdb.clearCache();
+    await app.queries.invalidateQueries({ queryKey: ['api-credentials'] });
+    await app.queries.invalidateQueries({ queryKey: ['catalog-browse'] });
+    app.notify(`${label} saved securely on this device.`);
+  });
+  const removeApiCredential = (name: 'trakt' | 'omdb', label: string) => setConfirm({
+    label: `Remove the saved ${label}?`,
+    action: async () => {
+      await app.platform.call('api-credentials.remove', { name });
+      app.trakt.clearCache(); app.omdb.clearCache();
+      await app.queries.invalidateQueries({ queryKey: ['api-credentials'] });
+      await app.queries.invalidateQueries({ queryKey: ['catalog-browse'] });
+    },
+  });
   const options = (): Option[] => {
     const s = section();
-    if (!s) return ['Account', 'Profiles', 'Playback', 'Anime', 'Skip segments', 'Updates', 'Display', 'Library', 'About'].map(label => ({ id: label, label, action: () => navigate('/settings/' + label.toLowerCase().replace(' segments', '')) }));
+    if (!s) return ['Account', 'Profiles', 'Playback', 'Anime', 'Metadata', 'Skip segments', 'Updates', 'Display', 'Library', 'About'].map(label => ({ id: label, label, action: () => navigate('/settings/' + label.toLowerCase().replace(' segments', '')) }));
     if (s === 'account') return [
       { id: 'status', label: 'Refresh account status', action: () => { app.refreshAccount(); app.notify('Checking account…'); } },
       { id: 'pair', label: 'Sign in with phone', action: () => navigate('/pair') },
@@ -60,6 +81,17 @@ export function Settings() {
       { id: 'reset-source-url', label: 'Reset Anime source URL', value: app.data.animeBaseUrl === DEFAULT_ANIME_BASE ? 'Default' : undefined,
         disabled: app.data.animeBaseUrl === DEFAULT_ANIME_BASE, action: () => run(async () => { await app.repo.setAnimeBaseUrl(DEFAULT_ANIME_BASE); app.notify('Anime source URL reset.'); }) },
     ];
+    if (s === 'metadata') return app.host.platform !== 'android'
+      ? [{ id: 'secure-only', label: 'API credentials can only be stored securely in the Android app.', disabled: true, action() {} }]
+      : [
+        { id: 'trakt', label: apiCredentials.isPending ? 'Trakt client ID · Checking…' : apiCredentials.isError ? 'Trakt client ID · Status unavailable' : apiCredentials.data?.trakt ? 'Replace Trakt client ID' : 'Set Trakt client ID', value: apiCredentials.data?.trakt ? 'Saved securely' : undefined,
+          action: () => setApiCredential('trakt', 'Trakt client ID') },
+        ...(apiCredentials.data?.trakt ? [{ id: 'remove-trakt', label: 'Remove Trakt client ID', action: () => removeApiCredential('trakt', 'Trakt client ID') }] : []),
+        { id: 'omdb', label: apiCredentials.isPending ? 'OMDb API key · Checking…' : apiCredentials.isError ? 'OMDb API key · Status unavailable' : apiCredentials.data?.omdb ? 'Replace OMDb API key' : 'Set OMDb API key', value: apiCredentials.data?.omdb ? 'Saved securely' : undefined,
+          action: () => setApiCredential('omdb', 'OMDb API key') },
+        ...(apiCredentials.data?.omdb ? [{ id: 'remove-omdb', label: 'Remove OMDb API key', action: () => removeApiCredential('omdb', 'OMDb API key') }] : []),
+        { id: 'metadata-help', label: 'Cinemeta is public. Trakt client ID adds trending order; OMDb fills missing metadata.', disabled: true, action() {} },
+      ];
     if (s === 'skip') return ['intro', 'recap', 'outro', 'post_credits', 'mixed-op', 'mixed-ed', ...app.repo.customTypes().map(t => t.id)].map(type => ({ id: type, label: app.repo.customTypes().find(t => t.id === type)?.label || type.replaceAll('_', ' '), value: app.data.skip[`action:${p().id}::${type}`] || 'ASK', action: () => run(() => { const key = `action:${p().id}::${type}`; const list = ['ASK', 'AUTO', 'OFF']; return app.repo.setSkip(key, list[(list.indexOf(app.data.skip[key] || 'ASK') + 1) % list.length]); }) }));
     if (s === 'updates') return [
       { id: 'check', label: 'Check for updates', value: app.updates.state.phase, action: () => run(() => app.updates.check()) },
@@ -77,7 +109,7 @@ export function Settings() {
     if (s === 'library') return [{ id: 'clear', label: 'Clear current profile’s list and viewing history', action: () => setConfirm({ label: 'Clear this profile’s library?', action: () => app.repo.clearLibrary(p().id) }) }];
     return [];
   };
-  const categories = ['Account', 'Profiles', 'Playback', 'Anime', 'Skip segments', 'Updates', 'Display', 'Library', 'About'];
+  const categories = ['Account', 'Profiles', 'Playback', 'Anime', 'Metadata', 'Skip segments', 'Updates', 'Display', 'Library', 'About'];
   return <>
     <Column width={1728} height={848} gap={28} scroll="none">
       <Row width={1728} height={116} gap={26}>
@@ -87,7 +119,7 @@ export function Settings() {
       </Row>
       <Row width={1728} height={680} gap={50}>
         <Column width={330} height={680} gap={8} scroll="none">
-          <For each={categories}>{label => <Button label={label} width={330} height={68} quiet selected={section() === label.toLowerCase().replace(' segments', '') || !section() && label === 'Account'} action={() => navigate('/settings/' + label.toLowerCase().replace(' segments', ''))} />}</For>
+          <For each={categories}>{label => <Button label={label} width={330} height={60} quiet selected={section() === label.toLowerCase().replace(' segments', '') || !section() && label === 'Account'} action={() => navigate('/settings/' + label.toLowerCase().replace(' segments', ''))} />}</For>
         </Column>
         <view width={1348} height={680}><Glass width={1348} height={680} radius={30} />
           <view x={30} y={30} width={1288} height={620}>

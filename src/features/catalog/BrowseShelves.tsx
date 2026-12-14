@@ -11,7 +11,7 @@ import { matchPlayableTitle, type DiscoveryTitle } from '../../services/cinemeta
 import type { CatalogSort, TrendWindow } from '../../services/tmdb';
 
 type BrowseTitle = Title | DiscoveryTitle;
-type BrowsePage = { titles: BrowseTitle[]; page: number; next?: number; notice?: string; source: 'tmdb' | 'provider' | 'local' };
+type BrowsePage = { titles: BrowseTitle[]; page: number; next?: number; notice?: string; source: 'tmdb' | 'provider' | 'cinemeta' | 'trakt' | 'local' };
 const CATALOG_REFRESH_INTERVAL = 24 * 60 * 60_000;
 const browseTitleKey = (title: BrowseTitle) => 'path' in title ? titleKey(title) : `discovery:${title.type}:${title.id}`;
 function nextProviderPage(last: BrowseTitle[], previous: BrowseTitle[][], page: number) {
@@ -88,9 +88,11 @@ export function BrowseShelves(props: {
     ? props.genreId && props.genreId !== 16 ? [16, props.genreId] : 16
     : props.genreId;
   const supplementalKind = () => anime() || props.destination === 'shows' ? 'series' as const : 'movie' as const;
-  function providerNotice(titles: BrowseTitle[], metadataUnavailable: boolean) {
+  function providerNotice(titles: BrowseTitle[], metadataUnavailable: boolean, traktApplied = false, traktUnavailable = false) {
     const notes: string[] = [];
     if (props.sort === 'popular' && props.period !== 'all') notes.push('Provider popularity has no time window; using its overall ranking.');
+    if (traktApplied) notes.push('Trakt trending order is applied where titles match.');
+    else if (traktUnavailable) notes.push('Trakt ranking is unavailable; keeping provider order.');
     if (props.period !== 'all' && titles.some(title => {
       const release = releaseDate(title);
       return !release || props.period !== 'year' && release.yearOnly;
@@ -149,8 +151,78 @@ export function BrowseShelves(props: {
       if (result.titles.length || !sourcePage.next || attempt === 3) break;
       nextPage = sourcePage.next;
     }
-    result.notice = providerNotice(result.titles, metadataUnavailable);
+    let traktApplied = false, traktUnavailable = false;
+    if (props.sort === 'popular' && !anime() && result.titles.length) {
+      try {
+        const trending = await app.trakt.trending(supplementalKind(), page, signal);
+        if (trending?.length) {
+          const originalOrder = new Map(result.titles.map((title, index) => [browseTitleKey(title), index]));
+          const ranks = new Map<string, number>();
+          const candidates = result.titles.filter((candidate): candidate is Title => 'path' in candidate);
+          trending.forEach((title, index) => {
+            const match = matchPlayableTitle(title, candidates);
+            if (match) ranks.set(browseTitleKey(match), index);
+          });
+          if (ranks.size) {
+            result.titles.sort((a, b) => (ranks.get(browseTitleKey(a)) ?? Number.MAX_SAFE_INTEGER)
+              - (ranks.get(browseTitleKey(b)) ?? Number.MAX_SAFE_INTEGER)
+              || (originalOrder.get(browseTitleKey(a)) || 0) - (originalOrder.get(browseTitleKey(b)) || 0));
+            traktApplied = true;
+          }
+        }
+      } catch (error) {
+        if (signal.aborted) throw error;
+        traktUnavailable = true;
+      }
+    }
+    result.notice = providerNotice(result.titles, metadataUnavailable, traktApplied, traktUnavailable);
     return result;
+  }
+  async function cinemetaPage(page: number, signal: AbortSignal): Promise<BrowsePage | undefined> {
+    if (anime()) return;
+    const catalog = props.sort === 'rated' ? 'imdbRating' : 'top';
+    const titles = await app.cinemeta.catalog(supplementalKind(), catalog, props.genreLabel, signal);
+    const filtered = titles.filter(title => periodMatch(title, props.period)
+      && (props.genreId === undefined || title.genres.some(genre => normalized(genre) === normalized(props.genreLabel || ''))));
+    if (props.sort === 'latest') filtered.sort((a, b) => (b.year || '').localeCompare(a.year || ''));
+    if (props.sort === 'rated') filtered.sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
+    const start = (page - 1) * 18, selected = filtered.slice(start, start + 18);
+    if (!selected.length) return;
+    let omdbUnavailable = false;
+    const enriched = await Promise.all(selected.map(async title => {
+      if (title.poster && title.synopsis && title.rating) return title;
+      try {
+        const extra = await app.omdb.enrich(title, signal);
+        return extra ? {
+          ...title,
+          poster: title.poster || extra.poster,
+          synopsis: title.synopsis || extra.synopsis,
+          rating: title.rating || extra.rating,
+          year: title.year || extra.year,
+          genres: title.genres.length ? title.genres : extra.genres || [],
+        } : title;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        omdbUnavailable = true;
+        return title;
+      }
+    }));
+    return {
+      titles: enriched, page, next: filtered.length > page * 18 ? page + 1 : undefined, source: 'cinemeta',
+      notice: `TMDB is ${app.host.tmdb ? 'unavailable' : 'not configured'}. Showing Cinemeta catalogue results; popularity windows and missing dates may be approximate.${omdbUnavailable ? ' OMDb enrichment is unavailable.' : ''}`,
+    };
+  }
+  async function traktPage(page: number, signal: AbortSignal): Promise<BrowsePage | undefined> {
+    if (anime()) return;
+    const titles = await app.trakt.trending(supplementalKind(), page, signal);
+    if (!titles?.length) return;
+    const filtered = titles.filter(title => periodMatch(title, props.period)
+      && (props.genreId === undefined || title.genres.some(genre => normalized(genre) === normalized(props.genreLabel || ''))));
+    if (!filtered.length) return;
+    return {
+      titles: filtered, page, next: titles.length === 18 ? page + 1 : undefined, source: 'trakt',
+      notice: `TMDB and catalogue results are unavailable. Showing Trakt trending titles; its popularity list does not provide a matching time window.`,
+    };
   }
   function localPage(page: number): BrowsePage | undefined {
     const all = cachedBrowseTitles(app, props.destination, props.sort, props.period, props.genreId, props.genreLabel);
@@ -162,9 +234,33 @@ export function BrowseShelves(props: {
     return { titles, page, next: ordered.length > page * 18 ? page + 1 : undefined, source: 'local',
       notice: 'Live catalogue sources are unavailable. Showing saved catalogue results; filters are best-effort.' };
   }
-  async function providerOrLocalPage(page: number, signal: AbortSignal) {
-    const result = await providerPage(page, signal);
-    return result.titles.length ? result : localPage(page) || result;
+  async function fallbackPage(page: number, signal: AbortSignal): Promise<BrowsePage> {
+    const errors: unknown[] = [];
+    try {
+      const result = await providerPage(page, signal);
+      if (result.titles.length) return result;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      errors.push(error);
+    }
+    try {
+      const result = await cinemetaPage(page, signal);
+      if (result) return result;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      errors.push(error);
+    }
+    try {
+      const result = await traktPage(page, signal);
+      if (result) return result;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      errors.push(error);
+    }
+    const saved = localPage(page);
+    if (saved) return saved;
+    if (errors.length) throw new AggregateError(errors, 'All available catalogue sources failed.');
+    return { titles: [], page, source: 'provider', notice: 'No titles are available from the catalogue sources.' };
   }
   const query = createInfiniteQuery(() => ({
     queryKey: ['catalog-browse', props.destination, props.sort, props.period, props.genreId, app.profileId(), app.authRevision(), app.data.animeBaseUrl],
@@ -173,21 +269,31 @@ export function BrowseShelves(props: {
     staleTime: CATALOG_REFRESH_INTERVAL,
     queryFn: async ({ pageParam, signal }): Promise<BrowsePage> => {
       if (app.host.tmdb) {
+        let tmdbResult: Awaited<ReturnType<typeof app.tmdb.catalog>>;
         try {
-          const result = await app.tmdb.catalog(mediaKind(), props.sort, props.period, pageParam, signal, tmdbGenres(), anime() ? 'ja' : undefined);
-          return { ...result, source: 'tmdb' };
+          tmdbResult = await app.tmdb.catalog(mediaKind(), props.sort, props.period, pageParam, signal, tmdbGenres(), anime() ? 'ja' : undefined);
         } catch (error) {
           if (signal.aborted) throw error;
           try {
-            return await providerOrLocalPage(pageParam, signal);
+            return await fallbackPage(pageParam, signal);
           } catch (fallbackError) {
             const saved = localPage(pageParam);
             if (saved) return saved;
             throw new AggregateError([error, fallbackError], `TMDB and ${providerName()} could not load catalogue results.`);
           }
         }
+        if (tmdbResult.titles.length) return { ...tmdbResult, source: 'tmdb' };
+        try {
+          const fallback = await fallbackPage(pageParam, signal);
+          return fallback.titles.length ? fallback : { ...tmdbResult, source: 'tmdb' };
+        } catch (error) {
+          if (signal.aborted) throw error;
+          const saved = localPage(pageParam);
+          if (saved) return saved;
+          throw new AggregateError([error], 'TMDB returned no titles and catalogue fallbacks failed.');
+        }
       }
-      try { return await providerOrLocalPage(pageParam, signal); }
+      try { return await fallbackPage(pageParam, signal); }
       catch (error) {
         if (signal.aborted) throw error;
         const saved = localPage(pageParam);
@@ -205,7 +311,7 @@ export function BrowseShelves(props: {
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
-    });
+    }).map(title => app.applyArtwork(title));
   });
   const notice = () => query.data?.pages.find(page => page.notice)?.notice;
   const statusMessage = () => query.error && titles().length

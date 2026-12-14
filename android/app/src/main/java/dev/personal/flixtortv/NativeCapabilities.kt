@@ -34,6 +34,7 @@ internal class NativeCapabilities(private val activity: Activity, private val pl
     private var authenticated = public.newBuilder().cookieJar(sessions).build()
     private val prefs = activity.getSharedPreferences("solidtv", 0)
     private val credentials = prefs
+    private val apiCredentials = SecureApiCredentials(activity)
     private val installer = NativeInstaller(activity) { emit("installer", it) }
     private val artworkUrls = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, String>(256, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 256
@@ -106,6 +107,11 @@ internal class NativeCapabilities(private val activity: Activity, private val pl
                         val value = args.getString("value"); require(value.length <= 2_000_000)
                         check(credentials.edit().putString("pin:$key", if (pin.isEmpty()) "" else digest(key, pin)).putString("app", value).commit()); true
                     }
+                    "api-credentials.status" -> apiCredentials.status().let { status ->
+                        JSONObject().put("trakt", status["trakt"] == true).put("omdb", status["omdb"] == true)
+                    }
+                    "api-credentials.set" -> { apiCredentials.set(args.getString("name"), args.getString("value")); true }
+                    "api-credentials.remove" -> { apiCredentials.remove(args.getString("name")); true }
                     "session.clear" -> {
                         calls.values.filter { it.request().url.host == "flixtor.to" }.forEach(Call::cancel)
                         sessions.clear(); sessions = SessionStore(activity)
@@ -151,19 +157,32 @@ internal class NativeCapabilities(private val activity: Activity, private val pl
         }
         var url = validateUrl(args.getString("url"))
         val scope = args.getString("client")
-        require(scope in listOf("flixtor", "anime", "introdb", "aniskip", "updates", "report", "public", "tmdb"))
+        require(scope in listOf("flixtor", "anime", "introdb", "aniskip", "updates", "report", "public", "tmdb", "trakt", "omdb"))
         if (scope == "flixtor") require(url.host == "flixtor.to")
         if (scope == "introdb") require(url.host == "api.introdb.app")
         if (scope == "aniskip") require(url.host == "api.aniskip.com")
         if (scope == "report") require(BuildConfig.REPORT_URL.isNotBlank() && url.toString() == BuildConfig.REPORT_URL)
         if (scope == "tmdb") require(url.host == "api.themoviedb.org" && BuildConfig.TMDB_TOKEN.isNotBlank())
+        if (scope == "trakt") require(url.host == "api.trakt.tv" && url.encodedPath.matches(Regex("/(movies|shows)/trending"))
+            && url.queryParameter("page")?.toIntOrNull()?.let { it in 1..100 } == true && url.queryParameter("limit") == "18")
+        if (scope == "omdb") require(url.host == "www.omdbapi.com" && url.encodedPath == "/"
+            && url.queryParameter("i")?.matches(Regex("tt[0-9]{7,10}")) == true && url.queryParameter("apikey") == null)
         val builder = Request.Builder().url(url)
         if (scope == "tmdb") {
             if (BuildConfig.TMDB_TOKEN.contains(".")) builder.header("Authorization", "Bearer ${BuildConfig.TMDB_TOKEN}")
             else { url = url.newBuilder().addQueryParameter("api_key", BuildConfig.TMDB_TOKEN).build(); builder.url(url) }
         }
+        if (scope == "trakt") {
+            val clientId = apiCredentials.get("trakt") ?: throw IllegalStateException("Trakt client ID is not configured")
+            builder.header("trakt-api-key", clientId).header("trakt-api-version", "2")
+        }
+        if (scope == "omdb") {
+            val apiKey = apiCredentials.get("omdb") ?: throw IllegalStateException("OMDb API key is not configured")
+            url = url.newBuilder().addQueryParameter("apikey", apiKey).build()
+            builder.url(url)
+        }
         val headers = args.optJSONObject("headers") ?: JSONObject()
-        headers.keys().forEach { name -> require(name.lowercase() !in listOf("cookie", "host", "authorization", "set-cookie")); builder.header(name, headers.getString(name)) }
+        headers.keys().forEach { name -> require(name.lowercase() !in listOf("cookie", "host", "authorization", "set-cookie", "trakt-api-key", "trakt-api-version")); builder.header(name, headers.getString(name)) }
         if (scope == "introdb" && url.encodedPath == "/submit") {
             require(BuildConfig.INTRODB_API_KEY.isNotBlank()); builder.header("X-API-Key", BuildConfig.INTRODB_API_KEY)
         }

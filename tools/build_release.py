@@ -60,8 +60,8 @@ if release_tag:
         raise ValueError("TV_RELEASE_APK_NAME must be flixtor.apk or app-release.apk")
     release_apk = release_dir / apk_name
     metadata = {
-        "versionCode": int(env.get("TV_VERSION_CODE", "1004")),
-        "versionName": env.get("TV_VERSION_NAME", "1.0.4"),
+        "versionCode": int(env.get("TV_VERSION_CODE", "1005")),
+        "versionName": env.get("TV_VERSION_NAME", "1.0.5"),
         "minSdk": 29,
         "sha256": hashlib.sha256(release_apk.read_bytes()).hexdigest(),
         "commit": env.get("TV_COMMIT_SHA", "local"),

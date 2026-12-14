@@ -158,6 +158,9 @@ function Shell(props: ParentProps) {
     if (event.key === 'Enter') event.preventDefault();
     if (event.key === '/' && activeScope() === 'screen' && !isPlayer() && !profiles()) { event.preventDefault(); event.stopImmediatePropagation(); navigate('/search'); }
     if (isPlayer()) {
+      if (event.key === 'Enter' && !playback.state.controls && !playback.state.menu && activeScope() === 'screen') {
+        event.preventDefault(); event.stopImmediatePropagation(); media(85); return;
+      }
       if (!playback.state.controls && !playback.state.menu && activeScope() === 'screen' && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
         event.preventDefault(); event.stopImmediatePropagation();
         if (!event.repeat || remoteSeekKey !== event.key) {

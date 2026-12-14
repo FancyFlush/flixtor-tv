@@ -13,6 +13,29 @@ export interface Movie extends DiscoveryTitle { tmdbId: number; imdb?: string; p
 export interface Entity { id: number; name: string; image?: string; character?: string }
 export interface MovieMetadata { title: Movie; cast: Entity[]; directors: Entity[]; studios: Entity[]; related: Movie[] }
 export interface MoviePage { titles: Movie[]; page: number; next?: number }
+export interface ArtworkIdentity {
+  type: 'movie' | 'series';
+  id?: string;
+  tmdbId?: number;
+  imdb?: string;
+  name: string;
+  year?: string;
+}
+export interface Artwork extends Pick<DiscoveryTitle, 'tmdbId' | 'poster'> {
+  backdrops: string[];
+}
+export function artworkKey(title: ArtworkIdentity) {
+  const imdb = title.imdb || (title.id && /^tt\d{7,10}$/.test(title.id) ? title.id : undefined);
+  return title.tmdbId ? `${title.type}:tmdb:${title.tmdbId}` : imdb ? `${title.type}:imdb:${imdb}` : `${title.type}:name:${normalized(title.name)}:${title.year || ''}`;
+}
+export function randomBackdrop(backdrops: string[], previous?: string, random = Math.random) {
+  const choices = previous && backdrops.length > 1 ? backdrops.filter(backdrop => backdrop !== previous) : backdrops;
+  return choices.length ? choices[Math.min(choices.length - 1, Math.floor(random() * choices.length))] : undefined;
+}
+export function fillArtwork<T extends { poster?: string; backdrop?: string }>(title: T, artwork?: { poster?: string; backdrop?: string }): T {
+  if (!artwork) return title;
+  return { ...title, poster: artwork.poster || title.poster, backdrop: artwork.backdrop || title.backdrop };
+}
 
 // TV types
 export interface Episode {
@@ -116,6 +139,8 @@ export function sortMovies(titles: Movie[], sort: MovieSort) {
   return unique.sort((a, b) => (sort === 'popular' ? (b.popularity || 0) - (a.popularity || 0) : sort === 'release' ? (b.released || '').localeCompare(a.released || '') : Number(b.rating || 0) - Number(a.rating || 0)) || a.name.localeCompare(b.name));
 }
 export class TmdbService {
+  private artworkCache = new Map<string, { expires: number; value?: Artwork }>();
+  private artworkIdCache = new Map<string, { expires: number; value?: number }>();
   constructor(private platform: Platform) {}
   private async get(path: string, params: Record<string, string | number> = {}, signal?: AbortSignal): Promise<Record<string, any>> {
     const url = new URL(`/3${path}`, 'https://api.themoviedb.org');
@@ -271,6 +296,45 @@ export class TmdbService {
       .flatMap((t: unknown) => this.parseTVDetail(t))
       .filter((t: TVDetail) => title.imdb || !!title.year && t.first_air_date?.startsWith(title.year) && normalized(t.name) === normalized(title.name))
     return matches.length === 1 ? matches[0] : null
+  }
+
+  async images(title: ArtworkIdentity, signal?: AbortSignal): Promise<Artwork | undefined> {
+    const identity = artworkKey(title), type = title.type === 'movie' ? 'movie' : 'tv';
+    const cachedId = this.artworkIdCache.get(identity);
+    let tmdbId = id(title.tmdbId) ? title.tmdbId : cachedId?.expires && cachedId.expires > Date.now() ? cachedId.value : undefined;
+    if (cachedId && cachedId.expires > Date.now() && !cachedId.value) return;
+    if (!tmdbId) {
+      const imdb = title.imdb || (title.id && /^tt\d{7,10}$/.test(title.id) ? title.id : undefined);
+      const lookup = { name: title.name, year: title.year, imdb };
+      if (type === 'movie') tmdbId = (await this.identify(lookup, signal))?.tmdbId;
+      else tmdbId = (await this.identifyTV(lookup, signal))?.id;
+      this.artworkIdCache.set(identity, { expires: Date.now() + METADATA_TTL, value: tmdbId });
+      if (this.artworkIdCache.size > 256) this.artworkIdCache.delete(this.artworkIdCache.keys().next().value!);
+    }
+    if (!tmdbId) return;
+    const key = `${type}:${tmdbId}`, cached = this.artworkCache.get(key);
+    if (cached && cached.expires > Date.now()) return cached.value;
+    const data = await this.get(`/${type}/${tmdbId}/images`, { include_image_language: 'en,null' }, signal);
+    const images = (value: unknown, size: string) => Array.isArray(value) ? value.flatMap((item: unknown) => {
+      if (!item || typeof item !== 'object') return [];
+      const imageData = item as Record<string, unknown>, url = image(imageData.file_path, size);
+      if (!url) return [];
+      const width = typeof imageData.width === 'number' ? imageData.width : 0;
+      const height = typeof imageData.height === 'number' ? imageData.height : 0;
+      const rating = typeof imageData.vote_average === 'number' ? imageData.vote_average : 0;
+      const votes = typeof imageData.vote_count === 'number' ? imageData.vote_count : 0;
+      const path = typeof imageData.file_path === 'string' ? imageData.file_path : '';
+      return [{ url, rating, votes, area: width * height, path }];
+    }) : [];
+    const posters = images(data.posters, 'w500').sort((a, b) =>
+      b.rating - a.rating || b.votes - a.votes || b.area - a.area || a.path.localeCompare(b.path));
+    const backdrops = images(data.backdrops, 'w1280').map(item => item.url);
+    const value = posters.length || backdrops.length
+      ? { tmdbId, poster: posters[0]?.url, backdrops: [...new Set(backdrops)] }
+      : undefined;
+    this.artworkCache.set(key, { expires: Date.now() + METADATA_TTL, value });
+    if (this.artworkCache.size > 256) this.artworkCache.delete(this.artworkCache.keys().next().value!);
+    return value;
   }
 
   private parseTVDetail(data: any): TVDetail | undefined {

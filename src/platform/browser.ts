@@ -31,6 +31,8 @@ export function browserPlatform(): Platform {
       else if (method === 'storage.get') value = localStorage.getItem(prefix + args.key);
       else if (method === 'storage.set') localStorage.setItem(prefix + args.key, String(args.value));
       else if (method === 'storage.remove') localStorage.removeItem(prefix + args.key);
+      else if (method === 'api-credentials.status') value = { trakt: false, omdb: false };
+      else if (method === 'api-credentials.set' || method === 'api-credentials.remove') throw new Error('Secure API credentials are only available in the Android app.');
       else if (method === 'legacy') value = {};
       else if (method === 'credentials.verify') { const stored = localStorage.getItem(`${prefix}pin:${args.profile}`); value = !stored || stored === await digest(String(args.profile), String(args.pin)); }
       else if (method === 'credentials.commit') { localStorage.setItem(`${prefix}pin:${args.profile}`, args.pin ? await digest(String(args.profile), String(args.pin)) : ''); localStorage.setItem(prefix + 'app', String(args.value)); }
