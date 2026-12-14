@@ -1,9 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
+import { dehydrate, QueryClient } from '@tanstack/solid-query';
 
 type Reply = { body: string; status?: number; delay?: number };
 const empty = '<div class=contentList>No results</div>';
 function cards(label: string, start = 1, count = 18) {
   return Array.from({ length: count }, (_, offset) => `<div class=cflip data-href="/watch/movie/${start + offset}/fixture"><div class=front><div class=card-footer>${label} ${start + offset}</div></div></div>`).join('');
+}
+function metadataCards(items: { id: number; name: string; year: number; rating: number; genre: string }[]) {
+  return items.map(item => `<div class=cflip data-href="/watch/movie/${item.id}/fixture"><div class=front><div class="card-badge top"><span class=badge>${item.year}</span></div><div class="card-badge bottom"><span class=badge>${item.rating}</span></div><div class=card-footer>${item.name}</div><div class=genres>${item.genre}</div></div></div>`).join('');
 }
 function anime(label: string, count = 18) {
   return `<div class=film_list-wrap>${Array.from({ length: count }, (_, offset) => `<div class=flw-item><h3 class=film-name><a href=/fixture-${offset + 1}>${label} ${offset + 1}</a></h3><span class=fdi-item>TV</span></div>`).join('')}</div>`;
@@ -43,6 +47,365 @@ for (const [destination, rightSteps] of [['Home', 5], ['Movies', 4], ['TV shows'
 async function requests(page: Page) {
   return page.evaluate(() => JSON.parse(sessionStorage.getItem('flixtor-fixture:requests') || '[]') as string[]);
 }
+function cachedBrowseSnapshot(updatedAt: number) {
+  const client = new QueryClient();
+  client.setQueryData(['catalog-browse', 'movies', 'latest', 'week', undefined, 'default', 0, 'https://hianime.fm'], {
+    pages: [{ page: 1, source: 'tmdb', titles: [
+      { id: 'tmdb:999', type: 'movie', name: 'Saved catalogue title', year: String(new Date().getUTCFullYear()), genres: [] },
+    ] }],
+    pageParams: [1],
+  }, { updatedAt });
+  const value = JSON.stringify({ version: 1, savedAt: Date.now(), state: dehydrate(client) });
+  client.clear();
+  return value;
+}
+function cachedPlayableSnapshot() {
+  const client = new QueryClient();
+  client.setQueryData(['catalog-browse', 'movies', 'latest', 'week', undefined, 'default', 0, 'https://hianime.fm'], {
+    pages: [{ page: 1, source: 'provider', titles: [
+      { id: 'cached-1', path: '/watch/movie/cached-1/offline-saved-film', name: 'Offline Saved Film', year: String(new Date().getUTCFullYear()), source: 'FLIXTOR', type: 'MOVIE' },
+    ] }],
+    pageParams: [1],
+  });
+  const value = JSON.stringify({ version: 1, savedAt: Date.now(), state: dehydrate(client) });
+  client.clear();
+  return value;
+}
+
+test('desktop mouse hover, wheel and click operate catalog navigation', async ({ page }) => {
+  await setup(page, {});
+  const focused = page.locator('button[data-focused="true"]');
+  await page.getByRole('button', { name: 'Browse genres', exact: true }).hover();
+  await expect(focused).toHaveText('Browse genres');
+  await page.mouse.wheel(0, 500);
+  await expect(focused).toHaveText('Northbound');
+  await page.mouse.wheel(500, 0);
+  await expect(focused).toHaveText('Quiet Harbour');
+  await page.getByRole('button', { name: 'Movies', exact: true }).click();
+  await expect(page).toHaveURL(/#\/movies$/);
+});
+
+test('browse grid lays out poster rows without overlap', async ({ page }) => {
+  await setup(page, { '/show/movies?ajax=1&page=1&sort=latest': { body: cards('Grid', 1, 12) } });
+  await activate(page, 'Movies');
+  const first = page.getByRole('button', { name: 'Grid 1', exact: true });
+  const nextRow = page.getByRole('button', { name: 'Grid 7', exact: true });
+  await expect(first).toBeAttached();
+  await expect(nextRow).toBeAttached();
+  const firstBox = await first.boundingBox(), nextRowBox = await nextRow.boundingBox();
+  expect(firstBox).not.toBeNull();
+  expect(nextRowBox).not.toBeNull();
+  expect(nextRowBox!.y).toBeGreaterThanOrEqual(firstBox!.y + firstBox!.height - 2);
+});
+
+test('movie, TV, and anime browse grids share the saved poster size', async ({ page }) => {
+  await setup(page, {
+    '/show/movies?ajax=1&page=1&sort=latest': { body: cards('Sized', 1, 30) },
+    '/show/tvshows?ajax=1&page=1&sort=latest': { body: cards('Sized', 1, 30) },
+    '/recently-updated?page=1': { body: anime('Sized', 30) },
+  });
+  const control = page.getByRole('button', { name: /^Poster size:/ });
+  const size = async (target: 'small' | 'medium' | 'large') => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (await control.textContent() === `Poster size: ${target}`) return;
+      await control.focus();
+      await page.keyboard.press('Enter');
+    }
+    await expect(control).toHaveText(`Poster size: ${target}`);
+  };
+  const firstRowCount = async () => {
+    const buttons = page.getByRole('button', { name: /^Sized \d+$/ });
+    const positions = await buttons.evaluateAll(items => items.map(button => button.getBoundingClientRect().y));
+    const firstY = Math.min(...positions);
+    return positions.filter(y => Math.abs(y - firstY) < 2).length;
+  };
+  const visibleCount = async () => page.getByRole('button', { name: /^Sized \d+$/ }).count();
+  const checkSizes = async (tab: string) => {
+    await activate(page, tab);
+    await expect(page.getByRole('button', { name: 'Sized 1', exact: true })).toBeAttached();
+    await size('small');
+    await expect.poll(firstRowCount).toBe(8);
+    const smallCount = await firstRowCount(), smallVisible = await visibleCount();
+    await size('medium');
+    await expect.poll(firstRowCount).toBe(6);
+    const mediumCount = await firstRowCount(), mediumVisible = await visibleCount();
+    await size('large');
+    await expect.poll(firstRowCount).toBe(4);
+    const largeCount = await firstRowCount(), largeVisible = await visibleCount();
+    expect(smallCount).toBeGreaterThan(mediumCount);
+    expect(mediumCount).toBeGreaterThan(largeCount);
+    expect(smallVisible).toBeGreaterThan(mediumVisible);
+    expect(mediumVisible).toBeGreaterThan(largeVisible);
+  };
+
+  await checkSizes('Movies');
+  await expect(control).toHaveText('Poster size: large');
+  await checkSizes('TV shows');
+  await checkSizes('Anime');
+});
+
+test('latest genres and weekly popularity use the selected filters', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('flixtor-fixture:tmdb', 'true'));
+  await setup(page, {});
+  await activate(page, 'Movies');
+  await expect(page.getByRole('button', { name: 'Latest 1', exact: true })).toBeAttached();
+  await page.getByRole('button', { name: 'Genre: All genres', exact: true }).click();
+  for (let index = 0; index < 4; index++) await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('Discover by genre, Comedy');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/trendGenre=35/);
+  await expect.poll(async () => (await requests(page)).some(url => url.includes('/3/discover/movie')
+    && url.includes('sort_by=primary_release_date.desc') && url.includes('with_genres=35'))).toBe(true);
+
+  await page.getByRole('button', { name: 'Sort by: Latest', exact: true }).click();
+  await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('Sort by, Most popular');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: 'Period: This Week', exact: true })).toBeAttached();
+  await expect.poll(async () => (await requests(page)).some(url => url.includes('/3/trending/movie/week'))).toBe(true);
+  await expect(page.getByRole('button', { name: 'Northbound', exact: true })).toBeAttached();
+});
+
+test('genre filters combine with all-time popularity and rating', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('flixtor-fixture:tmdb', 'true'));
+  await setup(page, {});
+  await activate(page, 'Movies');
+  await page.getByRole('button', { name: 'Genre: All genres', exact: true }).click();
+  for (let index = 0; index < 4; index++) await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('Discover by genre, Comedy');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Sort by: Latest', exact: true }).click();
+  await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('Sort by, Most popular');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Period: This Week', exact: true }).click();
+  for (let index = 0; index < 3; index++) await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('Time period, All Time');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/period=all/);
+  await expect(page.getByRole('button', { name: 'Comedy Popular All Time 1', exact: true })).toBeAttached();
+  await expect.poll(async () => (await requests(page)).some(url => url.includes('/3/discover/movie') && url.includes('sort_by=popularity.desc') && !url.includes('primary_release_date.gte'))).toBe(true);
+
+  await page.getByRole('button', { name: 'Genre: Comedy', exact: true }).click();
+  for (let index = 0; index < 2; index++) await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('Discover by genre, Documentary');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/trendGenre=99/);
+  await expect(page.getByRole('button', { name: 'Documentary Popular All Time 1', exact: true })).toBeAttached();
+  await expect.poll(async () => (await requests(page)).some(url => url.includes('/3/discover/movie') && url.includes('with_genres=99'))).toBe(true);
+
+  await page.getByRole('button', { name: 'Sort by: Most popular', exact: true }).click();
+  for (let index = 0; index < 2; index++) await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('Sort by, Best rated');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: 'Documentary Best Rated All Time 1', exact: true })).toBeAttached();
+  await expect.poll(async () => (await requests(page)).some(url => url.includes('/3/discover/movie')
+    && url.includes('sort_by=vote_average.desc') && url.includes('vote_count.gte=200') && url.includes('with_genres=99')
+    && !url.includes('primary_release_date.gte'))).toBe(true);
+});
+
+test('browse sort and filter preferences persist independently across tabs', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('flixtor-fixture:tmdb', 'true'));
+  await setup(page, {});
+  const choose = async (label: string, moves: number, expected: string) => {
+    await page.getByRole('button', { name: label, exact: true }).click();
+    for (let index = 0; index < Math.abs(moves); index++) await page.keyboard.press(moves < 0 ? 'ArrowUp' : 'ArrowDown');
+    await expect(focused(page)).toHaveText(expected);
+    await page.keyboard.press('Enter');
+  };
+  const preferences = () => page.evaluate(() => JSON.parse(localStorage.getItem('flixtor-fixture:app')!).browsePreferences);
+
+  await activate(page, 'Movies');
+  await choose('Sort by: Latest', 1, 'Sort by, Most popular');
+  await choose('Period: This Week', 1, 'Time period, This Month');
+  await choose('Genre: All genres', 4, 'Discover by genre, Comedy');
+  await expect.poll(preferences).toMatchObject({ movies: { sort: 'popular', period: 'month', genreId: 35 } });
+
+  await activate(page, 'TV shows');
+  await choose('Sort by: Latest', 2, 'Sort by, Best rated');
+  await choose('Period: This Week', 2, 'Time period, This Year');
+  await choose('Genre: All genres', 6, 'Discover by genre, Drama');
+  await expect.poll(preferences).toMatchObject({ shows: { sort: 'rated', period: 'year', genreId: 18 } });
+
+  await activate(page, 'Anime');
+  await choose('Sort by: Latest', 1, 'Sort by, Most popular');
+  await choose('Period: This Week', -1, 'Time period, Today');
+  await expect.poll(preferences).toMatchObject({ anime: { sort: 'popular', period: 'day' } });
+});
+
+test('Home recommendations combine recommendations from recent watched movies', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('flixtor-fixture:tmdb', 'true');
+    const movie = (id: string, name: string, imdb: string) => ({
+      id, path: `/watch/movie/${id}/${name.toLowerCase().replaceAll(' ', '-')}`, name, imdb, year: '2026', source: 'FLIXTOR', type: 'MOVIE',
+    });
+    localStorage.setItem('flixtor-fixture:app', JSON.stringify({
+      schema: 1,
+      profiles: [{ id: 'default', name: 'My profile', avatar: 0, quality: 0, autoplay: true, locked: false, largerBuffer: false }],
+      libraries: { default: { favorites: [], viewing: [
+        { title: movie('1', 'Northbound', 'tt1234567'), position: 90000, duration: 100000 },
+        { title: movie('2', 'Quiet Harbour', 'tt1234568'), position: 90000, duration: 100000 },
+      ] } },
+      skip: {}, fit: { horizontal: 5, vertical: 5 }, searchPosterSize: 'medium', animeBaseUrl: 'https://hianime.fm',
+    }));
+  });
+  await setup(page, {});
+  await expect(page.getByRole('button', { name: 'Solar Path', exact: true })).toBeAttached();
+  await expect(page.getByRole('button', { name: 'Midnight City', exact: true })).toBeAttached();
+  const solar = await page.getByRole('button', { name: 'Solar Path', exact: true }).boundingBox();
+  const midnight = await page.getByRole('button', { name: 'Midnight City', exact: true }).boundingBox();
+  expect(solar).not.toBeNull(); expect(midnight).not.toBeNull();
+  expect(solar!.y).toBe(midnight!.y); expect(solar!.x).toBeLessThan(midnight!.x);
+  await expect.poll(async () => (await requests(page)).some(url => url.includes('/3/movie/2/recommendations'))
+    && (await requests(page)).some(url => url.includes('/3/movie/3/recommendations'))).toBe(true);
+});
+
+test('Anime uses TMDB animation and Japanese-language filters and checks HiAnime availability', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('flixtor-fixture:tmdb', 'true'));
+  await setup(page, {});
+  await activate(page, 'Anime');
+  await page.getByRole('button', { name: 'Genre: All genres', exact: true }).click();
+  await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('Discover by genre, Action & Adventure');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await requests(page)).some(url => url.includes('/3/discover/tv') && url.includes('with_genres=16%2C10759') && url.includes('with_original_language=ja'))).toBe(true);
+  await expect(page.getByRole('button', { name: 'Anime Action & Adventure Latest 1', exact: true })).toBeAttached();
+  await page.getByRole('button', { name: 'Anime Action & Adventure Latest 1', exact: true }).click();
+  await expect.poll(async () => (await requests(page)).some(url => url.includes('/search?page=1&keyword=Anime+Action+%26+Adventure+Latest+1'))).toBe(true);
+});
+
+test('TMDB catalogue failures automatically fall back to FlixTor with a notice', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('flixtor-fixture:tmdb', 'true'));
+  await setup(page, {
+    '/3/discover/movie': { body: 'Unavailable', status: 503 },
+    '/show/movies?ajax=1&page=1&sort=latest': { body: cards('Fallback', 1, 3) },
+  });
+  await activate(page, 'Movies');
+  await expect(page.getByRole('button', { name: 'Fallback 1', exact: true })).toBeAttached();
+  await expect(page.getByText('TMDB unavailable. Showing best-available FlixTor results.')).toBeAttached();
+});
+
+test('provider browse fallback applies available genre and year filters without TMDB', async ({ page }) => {
+  const year = new Date().getUTCFullYear();
+  await setup(page, {
+    '/show/movies?ajax=1&page=1&sort=best': { body: metadataCards([
+      { id: 1, name: 'Current Comedy', year, rating: 8.2, genre: '' },
+      { id: 2, name: 'Old Comedy', year: year - 1, rating: 9.4, genre: 'Comedy' },
+      { id: 3, name: 'Current Drama', year, rating: 9.1, genre: 'Drama' },
+    ]) },
+    '/imdbRating/catalog/movie/imdbRating.json/genre=Comedy': { body: JSON.stringify({ metas: [{
+      id: 'tt1234567', type: 'movie', name: 'Current Comedy', releaseInfo: String(year), genres: ['Comedy'], imdbRating: '8.2',
+    }] }) },
+  });
+  await activate(page, 'Movies');
+  await page.getByRole('button', { name: 'Sort by: Latest', exact: true }).click();
+  for (let index = 0; index < 2; index++) await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Period: This Week', exact: true }).click();
+  for (let index = 0; index < 2; index++) await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('Time period, This Year');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Genre: All genres', exact: true }).click();
+  for (let index = 0; index < 4; index++) await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('Discover by genre, Comedy');
+  await page.keyboard.press('Enter');
+
+  await expect(page.getByRole('button', { name: 'Current Comedy', exact: true })).toBeAttached();
+  await expect(page.getByRole('button', { name: 'Old Comedy', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Current Drama', exact: true })).toHaveCount(0);
+  await expect(page.getByText(/TMDB is not configured\. Showing best-available FlixTor results\./)).toBeAttached();
+});
+
+test('native sort choices remain available when TMDB is not configured', async ({ page }) => {
+  await setup(page, {});
+  await activate(page, 'Movies');
+  await expect(page.getByRole('button', { name: 'Genre: All genres', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Sort by: Latest', exact: true }).click();
+  await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('Sort by, Most popular');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/sort=popular/);
+  await expect(page.getByText(/TMDB is not configured\. Showing best-available FlixTor results\./)).toBeAttached();
+  await page.getByRole('button', { name: 'Sort by: Most popular', exact: true }).click();
+  for (let index = 0; index < 2; index++) await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('Sort by, Best rated');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/sort=rated/);
+  await expect(page.getByText(/TMDB is not configured\. Showing best-available FlixTor results\./)).toBeAttached();
+
+  await activate(page, 'Anime');
+  await page.getByRole('button', { name: 'Sort by: Latest', exact: true }).click();
+  for (let index = 0; index < 2; index++) await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('Sort by, Best rated');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/sort=rated/);
+  await expect(page.getByText(/TMDB is not configured\. Showing best-available HiAnime results\./)).toBeAttached();
+  await expect(page.getByText(/HiAnime does not provide ratings; showing top-airing results\./)).toBeAttached();
+});
+
+test('saved catalogue remains visible when refresh and provider fallback fail', async ({ page }) => {
+  const snapshot = cachedBrowseSnapshot(Date.now() - 25 * 60 * 60_000);
+  await page.addInitScript(value => localStorage.setItem('flixtor-fixture:querySnapshot', value), snapshot);
+  await setup(page, { '/show/movies?ajax=1&page=1&sort=latest': { body: 'Unavailable', status: 503 } });
+  await activate(page, 'Movies');
+  await expect(page.getByRole('button', { name: 'Saved catalogue title', exact: true })).toBeAttached();
+  await expect(page.getByText('Live catalogue sources are unavailable. Showing saved catalogue results; filters are best-effort.')).toBeAttached();
+  await expect.poll(async () => (await requests(page)).some(url => url.includes('/show/movies?ajax=1&page=1&sort=latest'))).toBe(true);
+});
+
+test('search falls back to saved playable titles when live provider search fails', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('flixtor-fixture:tmdb', 'true'));
+  await page.addInitScript(value => localStorage.setItem('flixtor-fixture:querySnapshot', value), cachedPlayableSnapshot());
+  await setup(page, { '/search/offline?ajax=1&page=1': { body: 'Unavailable', status: 503 } });
+  await activate(page, 'Search');
+  const field = page.getByRole('textbox', { name: 'Search films and TV shows', exact: true });
+  await field.fill('offline');
+  await expect(page.getByRole('button', { name: 'Offline Saved Film', exact: true })).toBeAttached();
+  await expect(page.getByRole('button', { name: 'FlixTor is unavailable. Showing saved local matches.' })).toBeAttached();
+  await expect.poll(async () => (await requests(page)).some(url => url.includes('/3/search/movie') && url.includes('query=offline'))).toBe(true);
+});
+
+test('search field accepts spaces without the global key handler suppressing repeat events', async ({ page }) => {
+  await setup(page, {});
+  await activate(page, 'Search');
+  const field = page.getByRole('textbox', { name: 'Search films and TV shows', exact: true });
+  await field.focus();
+  const spaceDefaultPrevented = await field.evaluate(input => {
+    const event = new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true });
+    input.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(spaceDefaultPrevented).toBe(false);
+  await field.fill('Northbound');
+  await page.keyboard.press('Space');
+  await page.keyboard.type('Test');
+  await expect(field).toHaveValue('Northbound Test');
+});
+
+test('home recommendations use recently watched movies', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('flixtor-fixture:tmdb', 'true');
+    localStorage.setItem('flixtor-fixture:app', JSON.stringify({
+      schema: 1,
+      profiles: [{ id: 'default', name: 'My profile', avatar: 0, quality: 0, autoplay: true, largerBuffer: false, locked: false }],
+      libraries: { default: { favorites: [], viewing: [
+        { title: { id: '2', path: '/watch/movie/2/northbound', name: 'Northbound', year: '2026' }, position: 30_000, duration: 120_000 },
+        { title: { id: '3', path: '/watch/movie/3/quiet-harbour', name: 'Quiet Harbour', year: '2025' }, position: 30_000, duration: 120_000 },
+        { title: { id: '7', path: '/watch/tv/7/test-series', name: 'The Test Series', year: '2026', type: 'SERIES' }, position: 30_000, duration: 120_000 },
+      ] } }, skip: {}, fit: { horizontal: 5, vertical: 5 },
+    }));
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'My profile', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/home/);
+  await expect.poll(async () => {
+    const urls = await requests(page);
+    return urls.some(url => url.includes('/3/movie/2/recommendations')) && urls.some(url => url.includes('/3/movie/3/recommendations'));
+  }).toBe(true);
+  await expect(page.getByRole('button', { name: 'Solar Path', exact: true })).toBeAttached();
+  await expect(page.getByRole('button', { name: 'Midnight City', exact: true })).toBeAttached();
+});
 
 test('search switches providers atomically, restores Anime details, and follows mode history', async ({ page }, info) => {
   await setup(page, {}); await activate(page, 'Search');

@@ -8,7 +8,7 @@ export function MaskedViewport(props: ParentProps<{ width: number; height: numbe
   onMount(() => {
     const id = (viewport?.lng as { id?: number } | undefined)?.id;
     if (id === undefined) throw new Error('Gradient masks require the SolidTV WebGL renderer');
-    gradientMaskOwners.set(id, props.vertical ? [0, 24, 0, 96] : [56, 0, 56, 0]);
+    gradientMaskOwners.set(id, props.vertical ? [0, 0, 0, 96] : [56, 0, 56, 0]);
     onCleanup(() => gradientMaskOwners.delete(id));
   });
   return <view ref={viewport} width={props.width} height={props.height} clipping={[viewportClipMargin, viewportClipMargin, viewportClipMargin, viewportClipMargin]} onUp={props.onUp} forwardFocus={0}>{props.children}</view>;

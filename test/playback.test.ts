@@ -49,6 +49,18 @@ it('passes persisted subtitle and video fit preferences to each player load', as
     expect(f.loads[0]).toMatchObject({ subtitleSize: 'large', subtitleAppearance: 'outline', subtitleDelay: -700, videoFit: 'fill' });
   } finally { f.close(); }
 });
+it('toggles playback from playing and paused states', async () => {
+  const f = await fixture();
+  try {
+    await f.player.start(detail);
+    f.emit(f.player.state.id, { playing: true, playRequested: true });
+    await f.player.toggle();
+    expect(f.commands.at(-1)).toMatchObject({ action: 'pause' });
+    f.emit(f.player.state.id, { playing: false, playRequested: false });
+    await f.player.toggle();
+    expect(f.commands.at(-1)).toMatchObject({ action: 'play' });
+  } finally { f.close(); }
+});
 it('hides paused controls after three seconds and keeps the seek HUD separate', async () => {
   vi.useFakeTimers();
   const f = await fixture();

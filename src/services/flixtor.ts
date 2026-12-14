@@ -53,7 +53,10 @@ export function parseCards(html: string): Title[] {
     try { safePath(path); } catch { return []; }
     const image = one(card, '.front img, img'); const name = text(one(card, '.front .card-footer')) || attr(image, 'alt');
     if (!name) return [];
-    let poster = ''; try { if (attr(image, 'src')) poster = secureUrl(attr(image, 'src'), BASE); } catch { /* optional artwork */ }
+    let poster = ''; try {
+      const source = attr(image, 'data-src') || attr(image, 'data-original') || attr(image, 'src');
+      if (source) poster = secureUrl(source, BASE);
+    } catch { /* optional artwork */ }
     return [{ id: match[2], path, name, poster, year: text(one(card, '.front .card-badge.top .badge')),
       rating: text(one(card, '.front .card-badge.bottom .badge')), genres: text(one(card, '.genres')), source: 'FLIXTOR' as const }];
   });
@@ -76,7 +79,12 @@ export function parseDetail(html: string, original: Title): Detail {
   check(html); const doc = document(html); if (!one(doc, 'meta[property="og:type"]')) throw new ServiceError('CHANGED');
   const candidates = all(doc, 'a[href*="imdb.com"], [data-imdb], [data-imdb-id], meta[content*="imdb.com"]');
   const imdb = candidates.map(n => Object.values(n.attribs).join(' ')).join(' ').match(/tt\d{7,10}/)?.[0] || original.imdb;
-  return { title: { ...original, poster: attr(one(doc, 'meta[property="og:image"]'), 'content') || original.poster,
+  let poster = original.poster;
+  try {
+    const source = attr(one(doc, 'meta[property="og:image"]'), 'content');
+    if (source) poster = secureUrl(source, BASE);
+  } catch { /* optional artwork */ }
+  return { title: { ...original, poster,
     synopsis: attr(one(doc, 'meta[name="description"]'), 'content'), imdb,
     backdrop: /background-image\s*:\s*url\(['"]?(https:\/\/[^)'"\s]+)/.exec(html)?.[1] || '' },
     episodes: unique(all(doc, '.eplist[data-pes][data-pep]').flatMap(n => {

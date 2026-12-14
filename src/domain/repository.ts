@@ -2,7 +2,9 @@ import type { Platform } from '../platform/platform';
 import { playbackKey, titleKey, validSegment, type Profile, type Segment, type SubtitleAppearance, type SubtitleSize, type Title, type Viewing, type VideoFit } from './models';
 import { DEFAULT_ANIME_BASE, normalizeAnimeBaseUrl } from '../services/anime';
 export interface Library { favorites: Title[]; viewing: Viewing[] }
-export interface AppData { schema: 1; profiles: Profile[]; libraries: Record<string, Library>; skip: Record<string, string>; fit: { horizontal: number; vertical: number }; searchPosterSize: 'small' | 'medium' | 'large'; animeBaseUrl: string }
+export type BrowseDestination = 'movies' | 'shows' | 'anime';
+export interface BrowsePreference { sort?: 'latest' | 'popular' | 'rated'; period?: 'day' | 'week' | 'month' | 'year' | 'all'; genreId?: number | null }
+export interface AppData { schema: 1; profiles: Profile[]; libraries: Record<string, Library>; skip: Record<string, string>; fit: { horizontal: number; vertical: number }; searchPosterSize: 'small' | 'medium' | 'large'; animeBaseUrl: string; browsePreferences: Partial<Record<BrowseDestination, BrowsePreference>> }
 const defaultProfile = (): Profile => ({ id: 'default', name: 'My profile', avatar: 0, quality: 0, autoplay: true, largerBuffer: false, locked: false, subtitleSize: 'medium', subtitleAppearance: 'shadow', subtitleDelay: 0, videoFit: 'native' });
 function normalizeProfile(profile: Profile): Profile {
   const size: SubtitleSize = ['small', 'medium', 'large'].includes(profile.subtitleSize || '') ? profile.subtitleSize! : 'medium';
@@ -12,6 +14,21 @@ function normalizeProfile(profile: Profile): Profile {
   return { ...defaultProfile(), ...profile, subtitleSize: size, subtitleAppearance: appearance, subtitleDelay: delay, videoFit };
 }
 function parse<T>(raw: unknown, fallback: T): T { try { return typeof raw === 'string' ? JSON.parse(raw) : fallback; } catch { return fallback; } }
+function normalizeBrowsePreferences(value: unknown): AppData['browsePreferences'] {
+  if (!value || typeof value !== 'object') return {};
+  const result: AppData['browsePreferences'] = {};
+  for (const destination of ['movies', 'shows', 'anime'] as const) {
+    const preference = (value as Record<string, unknown>)[destination];
+    if (!preference || typeof preference !== 'object') continue;
+    const entry = preference as Record<string, unknown>, normalized: BrowsePreference = {};
+    if (['latest', 'popular', 'rated'].includes(String(entry.sort))) normalized.sort = entry.sort as BrowsePreference['sort'];
+    if (['day', 'week', 'month', 'year', 'all'].includes(String(entry.period))) normalized.period = entry.period as BrowsePreference['period'];
+    if (entry.genreId === null) normalized.genreId = null;
+    else if (Number.isSafeInteger(entry.genreId) && Number(entry.genreId) > 0) normalized.genreId = Number(entry.genreId);
+    result[destination] = normalized;
+  }
+  return result;
+}
 export function importLegacy(legacy: Record<string, unknown>): AppData {
   const old = Array.isArray(legacy.profiles) && legacy.profiles.length ? legacy.profiles as Profile[] : [defaultProfile()];
   const profiles = old.slice(0, 7).map(p => normalizeProfile({ ...defaultProfile(), ...p, id: p.id, name: p.name, avatar: p.avatar ?? 0, quality: p.quality ?? 0, autoplay: p.autoplay ?? true, largerBuffer: p.largerBuffer ?? false, locked: p.locked ?? false }));
@@ -23,7 +40,7 @@ export function importLegacy(legacy: Record<string, unknown>): AppData {
       viewing: (value?.viewing ?? (p.id === 'default' ? parse<Viewing[]>(original?.viewing, []) : [])).slice(0, 100) };
   }
   const fit = legacy.screen_fit as { horizontal?: number; vertical?: number } | undefined;
-  return { schema: 1, profiles, libraries, skip: (legacy.skip || {}) as Record<string, string>, fit: { horizontal: Math.min(10, Math.max(0, fit?.horizontal ?? 5)), vertical: Math.min(10, Math.max(0, fit?.vertical ?? 5)) }, searchPosterSize: 'medium', animeBaseUrl: DEFAULT_ANIME_BASE };
+  return { schema: 1, profiles, libraries, skip: (legacy.skip || {}) as Record<string, string>, fit: { horizontal: Math.min(10, Math.max(0, fit?.horizontal ?? 5)), vertical: Math.min(10, Math.max(0, fit?.vertical ?? 5)) }, searchPosterSize: 'medium', animeBaseUrl: DEFAULT_ANIME_BASE, browsePreferences: {} };
 }
 export class Repository {
   private data!: AppData; private queue: Promise<void> = Promise.resolve();
@@ -36,6 +53,7 @@ export class Repository {
       const value = JSON.parse(raw) as AppData;
       if (value.schema !== 1 || !Array.isArray(value.profiles) || !value.profiles.length || !value.libraries || !value.skip) throw new Error('Stored data needs recovery. Original data retained.');
       if (!['small', 'medium', 'large'].includes(value.searchPosterSize)) value.searchPosterSize = 'medium';
+      value.browsePreferences = normalizeBrowsePreferences(value.browsePreferences);
       value.animeBaseUrl = normalizeAnimeBaseUrl(value.animeBaseUrl || DEFAULT_ANIME_BASE);
       value.profiles = value.profiles.map(normalizeProfile);
       this.data = value;

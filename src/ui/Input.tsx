@@ -31,7 +31,7 @@ export function TextField(props: { label: string; value: string; change(value: s
       if (event.key === 'ArrowRight' && props.right && input!.selectionStart === input!.value.length && input!.selectionEnd === input!.value.length) {
         event.preventDefault(); input!.blur(); props.right();
       }
-      if (event.key === 'Enter') { event.preventDefault(); props.submit?.(); }
+      if (event.key === 'Enter') { event.preventDefault(); input!.blur(); props.submit?.(); }
       if (!['Escape', 'Tab'].includes(event.key)) event.stopPropagation();
     };
     (document.querySelector(`[data-overlay="${scope}"]`) || document.getElementById('semantics'))!.appendChild(input);

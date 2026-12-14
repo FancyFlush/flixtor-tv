@@ -321,7 +321,7 @@ test('search preserves text focus through refresh and supports direct hardware t
   await page.keyboard.press('ArrowDown'); await page.keyboard.type('abc'); await expect(field).toHaveValue('quietabc');
   await expect(page).toHaveURL(/q=quietabc/);
 });
-test('search keeps entry inline and Right moves from the field to results', async ({ page }) => {
+test('search submission closes the keyboard and focuses the results', async ({ page }) => {
   await home(page); await activate(page, 'Search');
   await expect(page.getByRole('button', { name: 'View results' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'A', exact: true })).toHaveCount(0);
@@ -333,8 +333,8 @@ test('search keeps entry inline and Right moves from the field to results', asyn
   await page.keyboard.type('north'); await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/q=north/);
   await expect(page.getByRole('button', { name: 'The Test Series', exact: true })).toBeAttached();
-  await page.keyboard.press('ArrowRight');
   await expect(page.locator('button[data-focused="true"]')).toHaveText('The Test Series');
+  await expect(field).not.toBeFocused();
   const bounds = await page.getByRole('button', { name: 'The Test Series', exact: true }).boundingBox();
   expect(bounds).not.toBeNull(); expect(bounds!.height).toBeGreaterThan(bounds!.width * 1.3);
 });
@@ -343,10 +343,14 @@ test('search voice fills and submits the recognized text', async ({ page }) => {
   await home(page); await activate(page, 'Search');
   const voice = page.getByRole('button', { name: 'Voice search', exact: true });
   await expect(voice).toBeAttached();
+  const field = page.getByRole('textbox', { name: 'Search films and TV shows', exact: true });
+  await field.focus(); await page.keyboard.press('ArrowDown');
+  await expect(page.locator('button[data-focused="true"]')).toHaveText('Voice search');
   await activate(page, 'Voice search');
   await expect(page).toHaveURL(/q=Northbound/);
   await expect(page.getByRole('textbox', { name: 'Search films and TV shows', exact: true })).toHaveValue('Northbound');
   await expect(page.getByRole('button', { name: 'The Test Series', exact: true })).toBeAttached();
+  await expect(page.locator('button[data-focused="true"]')).toHaveText('The Test Series');
 });
 test('screen-fit Cancel discards draft and Save persists it', async ({ page }) => {
   await home(page); await activate(page, 'Settings'); await activate(page, 'Display'); await activate(page, /Display, Adjust screen fit/);

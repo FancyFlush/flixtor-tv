@@ -75,16 +75,68 @@ function Shell(props: ParentProps) {
     if (!isPlayer() || activeScope() !== 'screen' || document.querySelector('dialog[open]')) return;
     playerBackAt = 0;
     playback.interact();
-    if ([85, 126, 127].includes(code)) void playback.command(code === 126 || code === 85 && !playback.state.event?.playing ? 'play' : 'pause');
+    if (code === 23 || code === 66 || code === 85) void playback.toggle();
+    if (code === 126) void playback.command('play');
+    if (code === 127) void playback.command('pause');
     if (code === 87) void playback.nextEpisode();
     if ([88, 89, 90].includes(code)) void playback.command('seek', { position: Math.max(0, Math.min(playback.state.event?.duration || 0, (playback.state.event?.position || 0) + (code === 90 ? 10_000 : -10_000))) });
   };
   const unsubscribe = app.platform.onEvent(event => { if (event.type === 'key') { const code = (event.value as { code: number }).code; if (code === 4) back(); else media(code); } });
   const pointer = () => { if (isPlayer()) playerBackAt = 0; };
+  let touchStart: { x: number; y: number; pointerId: number } | undefined;
+  let suppressTouchClickUntil = 0;
+  const touchDown = (event: PointerEvent) => {
+    if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return;
+    touchStart = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+  };
+  const touchUp = (event: PointerEvent) => {
+    if (!touchStart || touchStart.pointerId !== event.pointerId) return;
+    const dx = event.clientX - touchStart.x, dy = event.clientY - touchStart.y;
+    touchStart = undefined;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 48) return;
+    suppressTouchClickUntil = performance.now() + 350;
+    const key = Math.abs(dx) > Math.abs(dy) ? dx < 0 ? 'ArrowRight' : 'ArrowLeft' : dy < 0 ? 'ArrowDown' : 'ArrowUp';
+    window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  };
+  const suppressTouchClick = (event: MouseEvent) => {
+    if (performance.now() < suppressTouchClickUntil) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+  const touchCancel = () => { touchStart = undefined };
+  let wheelAt = 0;
+  const mouseMove = (event: PointerEvent) => {
+    if (event.pointerType && event.pointerType !== 'mouse') return;
+    const target = document.elementsFromPoint(event.clientX, event.clientY)
+      .find((element): element is HTMLButtonElement => element instanceof HTMLButtonElement && !element.disabled && !element.hidden);
+    if (target && document.activeElement !== target) target.focus({ preventScroll: true });
+  };
+  const mouseWheel = (event: WheelEvent) => {
+    if (document.querySelector('dialog[open]') || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+    const now = performance.now();
+    if (now - wheelAt < 110) { event.preventDefault(); return; }
+    const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
+    const amount = horizontal ? event.deltaX : event.deltaY;
+    if (!amount) return;
+    wheelAt = now;
+    event.preventDefault();
+    const key = horizontal
+      ? amount > 0 ? 'ArrowRight' : 'ArrowLeft'
+      : amount > 0 ? 'ArrowDown' : 'ArrowUp';
+    (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  };
+  window.addEventListener('pointerdown', touchDown, true);
+  window.addEventListener('pointerup', touchUp, true);
+  window.addEventListener('pointercancel', touchCancel, true);
+  window.addEventListener('click', suppressTouchClick, true);
+  window.addEventListener('pointermove', mouseMove, true);
+  window.addEventListener('wheel', mouseWheel, { capture: true, passive: false });
   const keydown = (event: KeyboardEvent) => {
     if (document.querySelector('dialog[open]') || event.isComposing) return;
     const editable = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
     if (event.repeat && ['Enter', ' ', 'Escape', 'BrowserBack'].includes(event.key)) {
+      if (editable && event.key === ' ') return;
       if (event.key === 'Enter' && isPlayer() && !playback.state.menu && playback.state.controls) {
         const direction = Number((document.activeElement as HTMLElement | null)?.dataset.seekRepeat);
         if (direction === -1 || direction === 1) {
@@ -103,7 +155,12 @@ function Shell(props: ParentProps) {
       return;
     }
     if (editable) return;
-    if (event.key === 'Enter') event.preventDefault();
+    if (event.key === 'Enter') {
+      if (isPlayer() && !playback.state.menu && activeScope() === 'screen') {
+        event.preventDefault(); event.stopImmediatePropagation();
+        void playback.toggle();
+      } else event.preventDefault();
+    }
     if (event.key === '/' && activeScope() === 'screen' && !isPlayer() && !profiles()) { event.preventDefault(); event.stopImmediatePropagation(); navigate('/search'); }
     if (isPlayer()) {
       if (!playback.state.controls && !playback.state.menu && activeScope() === 'screen' && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
@@ -124,7 +181,19 @@ function Shell(props: ParentProps) {
   window.addEventListener('pointerdown', pointer, true);
   window.addEventListener('keydown', keydown, true);
   window.addEventListener('keyup', keyup, true);
-  onCleanup(() => { unsubscribe(); window.removeEventListener('pointerdown', pointer, true); window.removeEventListener('keydown', keydown, true); window.removeEventListener('keyup', keyup, true); playback.dispose(); });
+  onCleanup(() => {
+    unsubscribe();
+    window.removeEventListener('pointerdown', pointer, true);
+    window.removeEventListener('pointerdown', touchDown, true);
+    window.removeEventListener('pointerup', touchUp, true);
+    window.removeEventListener('pointercancel', touchCancel, true);
+    window.removeEventListener('click', suppressTouchClick, true);
+    window.removeEventListener('pointermove', mouseMove, true);
+    window.removeEventListener('wheel', mouseWheel, true);
+    window.removeEventListener('keydown', keydown, true);
+    window.removeEventListener('keyup', keyup, true);
+    playback.dispose();
+  });
   onMount(() => { if (app.host.platform === 'android') void app.updates.check(); });
   createEffect(() => { if (app.notice()) announce(app.notice()); });
   const scale = () => Math.min((1920 * (1 - 2 * app.data.fit.horizontal / 100)) / 1728, (1080 * (1 - 2 * app.data.fit.vertical / 100)) / 972);
@@ -136,7 +205,7 @@ function Shell(props: ParentProps) {
         <Column x={1920 * app.data.fit.horizontal / 100} y={1080 * app.data.fit.vertical / 100} width={1728} height={972} scale={scale()} pivot={0} gap={30} scroll="none">
           <Show when={navVisible()}><Row width={1728} height={94} gap={30} scroll="none">
             <view skipFocus x={0} y={8} width={190} height={51} src="./flixtor-logo.png" imageType="regular" />
-            <view width={1132} height={86}><Glass width={1132} height={86} radius={43} />
+            <view width={1132} height={86}><Glass width={1132} height={86} radius={43} hideShadow />
               <Show when={nav.some(([path]) => location.pathname === '/' + path)}><view skipFocus x={16 + nav.slice(0, Math.max(0, nav.findIndex(([path]) => location.pathname === '/' + path))).reduce((sum, entry) => sum + entry[2] + 4, 0)} y={9} width={nav.find(([path]) => location.pathname === '/' + path)?.[2] || 145} height={68} color={0x71859b66} borderRadius={34} transition={{ x: motion.slide, width: motion.slide }} /></Show>
               <Row x={16} y={9} width={1100} height={68} gap={4}>
               {nav.map(([path, label, width, icon], index) => <Button id={`nav-${path}`} label={label} width={width} fontSize={24} icon={icon} quiet selected={location.pathname === '/' + path} selectionFill={false}

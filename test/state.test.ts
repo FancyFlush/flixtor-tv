@@ -31,6 +31,26 @@ describe('durable state', () => {
     await expect(restored.setAnimeBaseUrl('http://anime.example')).rejects.toThrow('HTTPS');
     expect(restored.current.animeBaseUrl).toBe('https://anime.example');
   });
+  it('defaults and persists browse preferences independently for each tab', async () => {
+    const { platform, values } = storage(); const repo = new Repository(platform); await repo.initialize();
+    expect(repo.current.browsePreferences).toEqual({});
+    await repo.change(data => {
+      data.browsePreferences.movies = { sort: 'popular', period: 'year', genreId: 35 };
+      data.browsePreferences.shows = { sort: 'rated', period: 'month', genreId: 18 };
+      data.browsePreferences.anime = { sort: 'latest', period: 'week', genreId: 10759 };
+    });
+    const reopened = new Repository(platform); await reopened.initialize();
+    expect(reopened.current.browsePreferences).toEqual({
+      movies: { sort: 'popular', period: 'year', genreId: 35 },
+      shows: { sort: 'rated', period: 'month', genreId: 18 },
+      anime: { sort: 'latest', period: 'week', genreId: 10759 },
+    });
+    const stored = JSON.parse(values.get('app')!) as Record<string, unknown>;
+    stored.browsePreferences = { movies: { sort: 'unsupported', period: 'forever', genreId: -1 } };
+    values.set('app', JSON.stringify(stored));
+    const normalized = new Repository(platform); await normalized.initialize();
+    expect(normalized.current.browsePreferences).toEqual({ movies: {} });
+  });
   it('defaults and persists per-profile subtitle preferences with bounded sync delay', async () => {
     const { platform } = storage(); const repo = new Repository(platform); await repo.initialize();
     expect(repo.current.profiles[0]).toMatchObject({ subtitleSize: 'medium', subtitleAppearance: 'shadow', subtitleDelay: 0 });

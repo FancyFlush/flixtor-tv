@@ -1,32 +1,39 @@
-import { children, createMemo, createSignal, Show, type JSX } from 'solid-js';
-import { VirtualGrid } from '@solidtv/solid/primitives';
+import { children, createSignal, type JSX } from 'solid-js';
+import { Column, VirtualGrid } from '@solidtv/solid/primitives';
 import { Poster } from '../../ui/components';
 import { titleKey, type Title, type Viewing } from '../../domain/models';
 import { resumeViewing } from './catalog-state';
-export function TitleGrid(props: { header?: JSX.Element; interactiveHeader?: boolean; up?(): boolean; titles: Title[]; prefix: string; columns: number; width: number; height: number; rowGap?: number; initial?: number; autofocus?: boolean; landscape?: boolean; compact?: boolean; viewing?: Viewing[]; focus?(title: Title, index: number): void; open(title: Title): void; end(): void }) {
+import type { DiscoveryTitle } from '../../services/cinemeta';
+type GridTitle = Title | DiscoveryTitle;
+const gridTitleKey = (title: GridTitle) => 'path' in title ? titleKey(title) : `discovery:${title.type}:${title.id}`;
+const isLocalTitle = (title: GridTitle): title is Title => 'path' in title;
+export function TitleGrid<T extends GridTitle = Title>(props: { header?: JSX.Element; up?(): boolean; titles: T[]; prefix: string; columns: number; width: number; height: number; rowGap?: number; initial?: number; autofocus?: boolean; landscape?: boolean; compact?: boolean; viewing?: Viewing[]; focus?(title: T, index: number): void; open(title: T): void; end(): void }) {
   const header = children(() => props.header);
   const rowGap = () => props.rowGap ?? (props.compact ? 18 : 28);
   const cardWidth = () => (props.width - (props.columns - 1) * rowGap() - 16 - props.columns) / props.columns;
   const rowHeight = () => cardWidth() * (props.landscape ? 0.5625 : 1.5) + (props.compact ? 48 : 78);
-  const visibleRows = () => Math.max(1, Math.floor((props.height - 20 + rowGap()) / (rowHeight() + rowGap())));
-  // The heading occupies a virtual row so one owner scrolls headings and media.
-  const headings = Array.from({ length: props.columns }, (_, column) => ({ heading: true as const, column }));
-  const headerCount = () => header() ? props.columns : 0;
-  const items = createMemo(() => header() ? [...headings, ...props.titles] : props.titles);
+  const headerHeight = () => header() ? 82 : 0;
+  const gridHeight = () => props.height - headerHeight();
+  const visibleRows = () => Math.max(1, Math.floor((gridHeight() - 20 + rowGap()) / (rowHeight() + rowGap())));
   const [focusedIndex, setFocusedIndex] = createSignal(props.initial || 0);
-  const viewportHeight = () => props.height;
-  return <view width={props.width} height={viewportHeight()} clipping={[20, 20, 20, 20]} forwardFocus={0}>
-    <VirtualGrid each={items()} x={8} y={10} width={props.width - 16} height={viewportHeight() - 20} gap={rowGap()} columns={props.columns} rows={visibleRows()} buffer={1} scroll="always" offset={10} selected={focusedIndex() + headerCount()} wrap={false}
+  return <Column width={props.width} height={props.height} gap={0} scroll="none">
+    {header()}
+    <view width={props.width} height={gridHeight()} clipping={[20, 20, 20, 20]} forwardFocus={0}>
+    <VirtualGrid each={props.titles} x={8} y={10} width={props.width - 16} height={gridHeight() - 20} gap={rowGap()} columns={props.columns} rows={visibleRows()} buffer={1} scroll="always" offset={10} selected={focusedIndex()} wrap={false}
       onUp={() => !!header() && focusedIndex() < props.columns && !!props.up?.()}
       onEndReachedThreshold={props.columns * 2} onEndReached={props.end}>
-      {item => <Show when={'heading' in item() ? undefined : item() as Title} fallback={
-        <view item={item()} skipFocus={!props.interactiveHeader || (item() as typeof headings[number]).column !== 0} forwardFocus={0} width={cardWidth()} height={82}>{(item() as typeof headings[number]).column === 0 ? header() : undefined}</view>
-      }>{title => {
-        const index = () => props.titles.findIndex(value => titleKey(value) === titleKey(title()));
-        return <Poster title={title()} width={cardWidth()} id={`${props.prefix}:0:${titleKey(title())}`} landscape={props.landscape} compact={props.compact} viewing={props.viewing && resumeViewing(props.viewing, title())}
+      {title => {
+        const index = () => props.titles.findIndex(value => gridTitleKey(value) === gridTitleKey(title()));
+        const viewing = () => {
+          const current = title();
+          return isLocalTitle(current) && props.viewing ? resumeViewing(props.viewing, current) : undefined;
+        };
+        const id = () => `${props.prefix}:0:${gridTitleKey(title())}`;
+        return <Poster title={title()} width={cardWidth()} id={id()} landscape={props.landscape} compact={props.compact} viewing={viewing()}
           autofocus={props.autofocus !== false && (props.initial || 0) === index()} action={() => props.open(title())}
           onFocus={() => { const selected = index(); setFocusedIndex(selected); props.focus?.(title(), selected); if (selected >= props.titles.length - props.columns * 2) props.end(); }} />;
-      }}</Show>}
+      }}
     </VirtualGrid>
-  </view>;
+    </view>
+  </Column>;
 }

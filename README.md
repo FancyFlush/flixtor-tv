@@ -153,7 +153,7 @@ On both an ONN Google TV device and Chromecast with Google TV: browse, search, o
 
 Movie discovery uses TMDB for credits, studios, trending/rated movies, and recommendations. Configure `TV_TMDB_TOKEN` in ignored `.env` with a free personal API key or Read Access Token. The native host and loopback development bridge attach the credential only to TMDB API calls. It never enters frontend bundles; a dedicated revocable credential is appropriate because APK configuration can be extracted. About includes required attribution and the unmodified official logo.
 
-`tools/build_release.py` reads local `TV_` settings automatically. Direct Gradle invocations still require exported environment variables. The current local build defaults to version `1.0.2` / code `1002`; the earlier emulator update test used `1.0.1` / code `1001`, and projector acceptance remains separate.
+`tools/build_release.py` reads local `TV_` settings automatically. Direct Gradle invocations still require exported environment variables. The current local build defaults to version `1.0.3` / code `1003`; the earlier emulator update test used `1.0.1` / code `1001`, and projector acceptance remains separate.
 
 Details support cast, directors, production studios, and related movies. People search separates acting from directing credits. Discovery titles resolve FlixTor availability independently; metadata failures do not block already resolved provider titles. Movie sorting learns wire values from provider controls. The current guest response is a capacity notice, so live VIP ordering must still be checked with an authenticated device.
 

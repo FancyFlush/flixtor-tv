@@ -7,9 +7,12 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.content.res.ColorStateList
 import android.speech.RecognizerIntent
+import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
 import android.view.KeyEvent
+import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -17,7 +20,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.text.InputType
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.view.inputmethod.EditorInfo
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
@@ -34,6 +40,9 @@ class SolidTvActivity : Activity() {
     private var ready = false
     private var destroyed = false
     private var voiceRequest: Pair<String, (JSONObject) -> Unit>? = null
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var voiceDialog: AlertDialog? = null
+    private var voiceStatus: TextView? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -122,23 +131,14 @@ class SolidTvActivity : Activity() {
                 }
                 edit.requestFocus()
             } else if (method == "voice.search") {
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Search")
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                }
-                if (!SpeechRecognizer.isRecognitionAvailable(this) || intent.resolveActivity(packageManager) == null) {
-                    reply.postMessage(response(id, JSONObject.NULL).toString())
+                if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                    reply.postMessage(failure(id, "Voice recognition is unavailable.").toString())
                 } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                     voiceRequest = id to { value -> reply.postMessage(value.toString()) }
                     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), VOICE_PERMISSION)
                 } else {
                     voiceRequest = id to { value -> reply.postMessage(value.toString()) }
-                    try { startActivityForResult(intent, VOICE_REQUEST) }
-                    catch (_: Exception) {
-                        voiceRequest = null
-                        reply.postMessage(response(id, JSONObject.NULL).toString())
-                    }
+                    startVoiceRecognition()
                 }
             } else capabilities.call(id, method, args) { result -> reply.postMessage(result.toString()) }
         }
@@ -148,35 +148,99 @@ class SolidTvActivity : Activity() {
         web.requestFocus()
     }
     private fun response(id: String, value: Any?) = JSONObject().put("v", 1).put("id", id).put("value", value)
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != VOICE_REQUEST) return
+    private fun failure(id: String, message: String) = JSONObject().put("v", 1).put("id", id).put("error", message)
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    private fun startVoiceRecognition() {
+        if (voiceRequest == null) return
+        try {
+            val content = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(36), dp(32), dp(36), dp(12))
+            }
+            val microphone = ImageView(this).apply {
+                setImageResource(android.R.drawable.ic_btn_speak_now)
+                imageTintList = ColorStateList.valueOf(Color.WHITE)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.rgb(69, 134, 196))
+                }
+                setPadding(dp(24), dp(24), dp(24), dp(24))
+            }
+            content.addView(microphone, LinearLayout.LayoutParams(dp(96), dp(96)).apply { bottomMargin = dp(18) })
+            voiceStatus = TextView(this).apply {
+                text = "Listening… Speak now."
+                textSize = 23f
+                gravity = Gravity.CENTER
+                setTextColor(Color.rgb(245, 248, 255))
+            }
+            content.addView(voiceStatus, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
+            voiceDialog = AlertDialog.Builder(this).setView(content)
+                .setNegativeButton("Cancel") { _, _ -> finishVoice() }
+                .setOnCancelListener { finishVoice() }
+                .create().also { dialog ->
+                    dialog.show()
+                    dialog.window?.apply {
+                        setBackgroundDrawable(GradientDrawable().apply {
+                            setColor(Color.rgb(24, 33, 46))
+                            cornerRadius = dp(28).toFloat()
+                        })
+                        setLayout(dp(420), ViewGroup.LayoutParams.WRAP_CONTENT)
+                    }
+                }
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            speechRecognizer = recognizer
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) { voiceStatus?.text = "Listening… Speak now." }
+                override fun onBeginningOfSpeech() { voiceStatus?.text = "Listening…" }
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() { voiceStatus?.text = "Processing…" }
+                override fun onError(error: Int) {
+                    val message = if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                        "No speech was recognized. Try again." else "Speech recognition failed. Try again."
+                    finishVoice(error = message)
+                }
+                override fun onResults(results: Bundle?) {
+                    finishVoice(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
+                }
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_200L)
+            }
+            recognizer.startListening(intent)
+        } catch (_: Exception) {
+            finishVoice(error = "Could not start voice recognition. Try again.")
+        }
+    }
+    private fun finishVoice(text: String? = null, error: String? = null) {
         val request = voiceRequest ?: return
         voiceRequest = null
-        val text = if (resultCode == Activity.RESULT_OK)
-            data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-        else null
-        request.second(response(request.first, text))
+        val recognizer = speechRecognizer
+        speechRecognizer = null
+        recognizer?.cancel()
+        recognizer?.destroy()
+        voiceDialog?.setOnCancelListener(null)
+        voiceDialog?.dismiss()
+        voiceDialog = null
+        voiceStatus = null
+        val result = if (error != null) failure(request.first, error)
+            else response(request.first, text?.trim()?.takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
+        request.second(result)
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != VOICE_PERMISSION) return
-        val request = voiceRequest ?: return
-        voiceRequest = null
         if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Search")
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            }
-            try {
-                voiceRequest = request.first to request.second
-                startActivityForResult(intent, VOICE_REQUEST)
-            } catch (_: Exception) {
-                voiceRequest = null
-                request.second(response(request.first, JSONObject.NULL))
-            }
-        } else request.second(response(request.first, JSONObject.NULL))
+            startVoiceRecognition()
+        } else finishVoice(error = "Microphone permission is required for voice search.")
     }
     private fun emit(type: String, value: JSONObject) {
         if (!ready || destroyed || isFinishing || !::web.isInitialized) return
@@ -184,7 +248,8 @@ class SolidTvActivity : Activity() {
     }
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (input?.isShowing == true) return super.dispatchKeyEvent(event)
-        if (event.keyCode in listOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY,
+        if (event.keyCode in listOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY,
                 KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_PREVIOUS,
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_REWIND)) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) emit("key", JSONObject().put("code", event.keyCode))
@@ -194,12 +259,14 @@ class SolidTvActivity : Activity() {
     }
     override fun onStop() {
         input?.cancel()
+        finishVoice(error = "Voice search was interrupted.")
         if (::player.isInitialized) player.suspendPlayback()
         emit("lifecycle", JSONObject().put("foreground", false))
         super.onStop()
     }
     override fun onResume() { super.onResume(); emit("lifecycle", JSONObject().put("foreground", true)) }
     override fun onDestroy() {
+        finishVoice(error = "Voice search was interrupted.")
         destroyed = true; ready = false
         if (::web.isInitialized && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) WebViewCompat.removeWebMessageListener(web, "nativeHost")
         input?.dismiss()
@@ -209,7 +276,6 @@ class SolidTvActivity : Activity() {
         super.onDestroy()
     }
     companion object {
-        private const val VOICE_REQUEST = 9123
         private const val VOICE_PERMISSION = 9124
     }
 }

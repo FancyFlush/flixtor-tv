@@ -9,10 +9,11 @@ import { gradientMaskBypass } from './gradient-mask';
 export { palette, motion, time } from './theme';
 export { restoreFocus, focusElement, semantic } from './focus';
 
-export function Glass(props: ParentProps<{ width: number; height: number; x?: number; y?: number; radius?: number; solid?: boolean; focused?: boolean }>) {
+export function Glass(props: ParentProps<{ width: number; height: number; x?: number; y?: number; radius?: number; solid?: boolean; focused?: boolean; hideShadow?: boolean }>) {
   return <view skipFocus x={props.x || 0} y={props.y || 0} width={props.width} height={props.height}>
     <view width={props.width} height={props.height} color={props.solid ? palette.panelSolid : glassColor()} borderRadius={props.radius || 28}
-      border={{ width: 1, color: props.focused ? 0xf5f8ff99 : 0xd8e8ff29 }} shadow={{ color: 0x00000066, x: 0, y: 12, blur: 24, spread: 0, projection: 0 }} />
+      border={{ width: 1, color: props.focused ? 0xf5f8ff99 : 0xd8e8ff29 }}
+      shadow={props.hideShadow ? undefined : { color: 0x00000066, x: 0, y: 12, blur: 24, spread: 0, projection: 0 }} />
     <view x={props.radius || 28} y={1} width={Math.max(0, props.width - 2 * (props.radius || 28))} height={1} color={0xffffff38} />
     {props.children}
   </view>;

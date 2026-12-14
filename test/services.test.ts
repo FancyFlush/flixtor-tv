@@ -6,6 +6,12 @@ import { parseAniSkip, parseIntroDb } from '../src/services/segments';
 import { episodeKey, orderedEpisodes, titleKey } from '../src/domain/models';
 describe('service contracts migrated from Kotlin', () => {
   it('parses catalogue and preserves domain identity', () => { expect(parseCards(fixtures.catalog)).toHaveLength(12); expect(titleKey(parseCards(fixtures.catalog)[0])).toBe('t:1'); expect(parseHome(fixtures['/home'])[0].titles).toHaveLength(12); });
+  it('captures lazy-loaded FlixTor and HiAnime poster URLs', () => {
+    const flixtor = parseCards('<div class="cflip" data-href="/watch/movie/5/example"><div class="front"><img data-src="/posters/movie.jpg"><div class="card-footer">Example</div></div></div>');
+    const anime = parseAnimeCards('<div class="film_list-wrap"><div class="flw-item"><div class="film-name"><a href="/watch/example-42" title="Example"></a></div><img class="film-poster-img" data-src="/posters/anime.jpg"></div></div>');
+    expect(flixtor[0].poster).toBe('https://flixtor.to/posters/movie.jpg');
+    expect(anime[0].poster).toBe('https://hianime.fm/posters/anime.jpg');
+  });
   it('deduplicates cards and rejects paths escaping origin', () => { expect(parseCards(fixtures.catalog + fixtures.catalog)).toHaveLength(12); for (const path of ['//evil.example/x', 'https://evil.example/', 'relative', '/\\evil.example']) expect(() => safePath(path)).toThrow(); });
   it('accepts explicit empty results only', () => { expect(parseCards('<div class=contentList>No results</div>')).toEqual([]); expect(() => parseCards('<html>unrecognized</html>')).toThrow('CHANGED'); });
   it('accepts live anime empty-search markup without swallowing malformed pages or challenges', () => {

@@ -5,6 +5,10 @@ import type { DiscoveryTitle } from './cinemeta';
 export const METADATA_TTL = 6 * 60 * 60_000;
 export type EntityKind = 'actor' | 'director' | 'studio';
 export type MovieSort = 'popular' | 'release' | 'rating';
+export type TrendWindow = 'day' | 'week' | 'month' | 'year' | 'all';
+export type RatingPeriod = 'day' | 'week' | 'month' | 'year' | 'five-years' | 'all';
+export type CatalogSort = 'latest' | 'popular' | 'rated';
+export interface CatalogPage { titles: DiscoveryTitle[]; page: number; next?: number }
 export interface Movie extends DiscoveryTitle { tmdbId: number; imdb?: string; popularity?: number; released?: string }
 export interface Entity { id: number; name: string; image?: string; character?: string }
 export interface MovieMetadata { title: Movie; cast: Entity[]; directors: Entity[]; studios: Entity[]; related: Movie[] }
@@ -59,6 +63,15 @@ export interface TVDetail {
 
 const image = (value: unknown, size = 'w500') => typeof value === 'string' && /^\/[\w./-]+$/.test(value) ? `https://image.tmdb.org/t/p/${size}${value}` : undefined;
 const id = (value: unknown) => Number.isSafeInteger(value) && Number(value) > 0;
+type GenreFilter = number | readonly number[];
+function discoveryFilters(genre?: GenreFilter, language?: string) {
+  const genres = genre === undefined ? [] : typeof genre === 'number' ? [genre] : [...genre];
+  if (genres.some(value => !id(value)) || language && !/^[a-z]{2}$/i.test(language)) throw new ServiceError('CHANGED');
+  return {
+    ...(genres.length ? { with_genres: genres.join(',') } : {}),
+    ...(language ? { with_original_language: language.toLowerCase() } : {}),
+  };
+}
 const names = (value: unknown) => Array.isArray(value) ? value.filter(x => x && typeof x.name === 'string').map(x => x.name as string) : [];
 export function movieOf(value: unknown): Movie | undefined {
   if (!value || typeof value !== 'object') return;
@@ -66,6 +79,16 @@ export function movieOf(value: unknown): Movie | undefined {
   if (!id(m.id) || typeof m.title !== 'string' || !m.title.trim()) return;
   return { id: `tmdb:${m.id}`, tmdbId: m.id, popularity: Number.isFinite(m.popularity) ? m.popularity : 0, released: typeof m.release_date === 'string' ? m.release_date : undefined, imdb: /^tt\d{7,10}$/.test(m.imdb_id) ? m.imdb_id : undefined, type: 'movie', name: m.title.trim(),
     poster: image(m.poster_path), backdrop: image(m.backdrop_path, 'w1280'), year: /^\d{4}/.exec(m.release_date || '')?.[0],
+    genres: names(m.genres), synopsis: typeof m.overview === 'string' ? m.overview : undefined,
+    rating: Number.isFinite(m.vote_average) && m.vote_count > 0 ? Number(m.vote_average).toFixed(1) : undefined };
+}
+export function tvOf(value: unknown): (DiscoveryTitle & { tmdbId: number }) | undefined {
+  if (!value || typeof value !== 'object') return;
+  const m = value as Record<string, any>;
+  if (!id(m.id) || typeof m.name !== 'string' || !m.name.trim()) return;
+  return { id: `tmdb:${m.id}`, tmdbId: m.id, type: 'series', name: m.name.trim(),
+    poster: image(m.poster_path), backdrop: image(m.backdrop_path, 'w1280'),
+    year: /^\d{4}/.exec(m.first_air_date || '')?.[0],
     genres: names(m.genres), synopsis: typeof m.overview === 'string' ? m.overview : undefined,
     rating: Number.isFinite(m.vote_average) && m.vote_count > 0 ? Number(m.vote_average).toFixed(1) : undefined };
 }
@@ -105,6 +128,92 @@ export class TmdbService {
     if (!id(movieId)) throw new ServiceError('CHANGED');
     return parseMovieMetadata(await this.get(`/movie/${movieId}`, { append_to_response: 'credits,recommendations' }, signal));
   }
+  async trending(kind: 'movie' | 'tv', window: TrendWindow, page: number, signal?: AbortSignal, genre?: GenreFilter, language?: string) {
+    if (!['day', 'week', 'month', 'year', 'all'].includes(window) || !Number.isInteger(page) || page < 1 || page > 500) throw new ServiceError('CHANGED');
+    discoveryFilters(genre, language);
+    if (!genre && !language && (window === 'day' || window === 'week')) {
+      const data = await this.get(`/trending/${kind}/${window}`, { page }, signal);
+      const titles = (data.results || []).flatMap((item: unknown) => kind === 'movie' ? movieOf(item) || [] : tvOf(item) || []);
+      return { titles, page, next: page < Math.min(data.total_pages || 0, 500) ? page + 1 : undefined };
+    }
+    if (window === 'day' || window === 'week') {
+      const data = await this.get(`/trending/${kind}/${window}`, { page }, signal);
+      const genres = genre === undefined ? [] : typeof genre === 'number' ? [genre] : [...genre];
+      const results = (data.results || []).filter((item: any) =>
+        (!genres.length || genres.every(value => Array.isArray(item.genre_ids) && item.genre_ids.includes(value)))
+        && (!language || item.original_language === language.toLowerCase()));
+      const titles = results.flatMap((item: unknown) => kind === 'movie' ? movieOf(item) || [] : tvOf(item) || []);
+      return { titles, page, next: page < Math.min(data.total_pages || 0, 500) ? page + 1 : undefined };
+    }
+    const now = new Date();
+    const since = new Date(now);
+    const through = now.toISOString().slice(0, 10);
+    if (window === 'year') { since.setUTCMonth(0, 1); since.setUTCHours(0, 0, 0, 0); }
+    else if (window === 'month') { since.setUTCDate(1); since.setUTCHours(0, 0, 0, 0); }
+    else if (window !== 'all') since.setUTCDate(since.getUTCDate() - (window === 'day' ? 0 : window === 'week' ? 6 : 29));
+    const data = await this.get(`/discover/${kind}`, {
+      page,
+      include_adult: 'false',
+      sort_by: 'popularity.desc',
+      ...(window === 'all' ? {} : kind === 'movie' ? { 'primary_release_date.gte': since.toISOString().slice(0, 10), 'primary_release_date.lte': through } : { 'first_air_date.gte': since.toISOString().slice(0, 10), 'first_air_date.lte': through }),
+      ...discoveryFilters(genre, language),
+    }, signal);
+    const titles = (data.results || []).flatMap((item: unknown) => kind === 'movie' ? movieOf(item) || [] : tvOf(item) || []);
+    return { titles, page, next: page < Math.min(data.total_pages || 0, 500) ? page + 1 : undefined };
+  }
+  async rated(kind: 'movie' | 'tv', period: RatingPeriod, page: number, signal?: AbortSignal, genre?: GenreFilter, language?: string) {
+    if (!['day', 'week', 'month', 'year', 'five-years', 'all'].includes(period) || !Number.isInteger(page) || page < 1 || page > 500) throw new ServiceError('CHANGED');
+    const filters = discoveryFilters(genre, language);
+    const now = new Date();
+    const since = new Date(now);
+    if (period === 'day') since.setUTCHours(0, 0, 0, 0);
+    else if (period === 'week') since.setUTCDate(since.getUTCDate() - 6);
+    else if (period === 'month') since.setUTCDate(since.getUTCDate() - 29);
+    else if (period === 'year') { since.setUTCMonth(0, 1); since.setUTCHours(0, 0, 0, 0); }
+    else if (period === 'five-years') since.setUTCFullYear(since.getUTCFullYear() - 5);
+    const dateField = kind === 'movie' ? 'primary_release_date' : 'first_air_date';
+    const data = await this.get(`/discover/${kind}`, {
+      page,
+      include_adult: 'false',
+      sort_by: 'vote_average.desc',
+      'vote_count.gte': period === 'all' ? 200 : 10,
+      ...(period === 'all' ? {} : { [`${dateField}.gte`]: since.toISOString().slice(0, 10), [`${dateField}.lte`]: now.toISOString().slice(0, 10) }),
+      ...filters,
+    }, signal);
+    const titles = (data.results || []).flatMap((item: unknown) => kind === 'movie' ? movieOf(item) || [] : tvOf(item) || []);
+    return { titles, page, next: page < Math.min(data.total_pages || 0, 500) ? page + 1 : undefined };
+  }
+  async latest(kind: 'movie' | 'tv', page: number, signal?: AbortSignal, genre?: GenreFilter, language?: string): Promise<CatalogPage> {
+    if (!Number.isInteger(page) || page < 1 || page > 500) throw new ServiceError('CHANGED');
+    const dateField = kind === 'movie' ? 'primary_release_date' : 'first_air_date';
+    const data = await this.get(`/discover/${kind}`, {
+      page,
+      include_adult: 'false',
+      sort_by: `${dateField}.desc`,
+      [`${dateField}.lte`]: new Date().toISOString().slice(0, 10),
+      ...discoveryFilters(genre, language),
+    }, signal);
+    const titles = (data.results || []).flatMap((item: unknown) => kind === 'movie' ? movieOf(item) || [] : tvOf(item) || []);
+    return { titles, page, next: page < Math.min(data.total_pages || 0, 500) ? page + 1 : undefined };
+  }
+  async catalog(kind: 'movie' | 'tv', sort: CatalogSort, period: TrendWindow, page: number, signal?: AbortSignal, genre?: GenreFilter, language?: string): Promise<CatalogPage> {
+    if (!['latest', 'popular', 'rated'].includes(sort)) throw new ServiceError('CHANGED');
+    if (sort === 'latest') return this.latest(kind, page, signal, genre, language);
+    if (sort === 'popular') return this.trending(kind, period, page, signal, genre, language);
+    return this.rated(kind, period, page, signal, genre, language);
+  }
+  async related(title: Pick<Title, 'name' | 'year' | 'imdb' | 'path' | 'type'>, kind: 'movie' | 'tv', signal?: AbortSignal) {
+    if (kind === 'tv') {
+      const match = await this.identifyTV(title, signal);
+      if (!match) return [];
+      const data = await this.get(`/tv/${match.id}/recommendations`, { page: 1 }, signal);
+      return (data.results || []).flatMap((item: unknown) => tvOf(item) || []);
+    }
+    const match = await this.identify(title, signal);
+    if (!match) return [];
+    const data = await this.get(`/movie/${match.tmdbId}/recommendations`, { page: 1 }, signal);
+    return (data.results || []).flatMap((item: unknown) => movieOf(item) || []);
+  }
   async identify(title: Pick<Title, 'name' | 'year' | 'imdb'>, signal?: AbortSignal) {
     const data = title.imdb ? await this.get(`/find/${title.imdb}`, { external_source: 'imdb_id' }, signal) : await this.get('/search/movie', { query: title.name, ...(title.year ? { year: title.year } : {}) }, signal);
     const matches = (data.movie_results || data.results || []).flatMap((m: unknown) => movieOf(m) || []).filter((m: Movie) => title.imdb || !!title.year && m.year === title.year && normalized(m.name) === normalized(title.name));
@@ -113,6 +222,15 @@ export class TmdbService {
   async search(kind: 'people' | 'studios', query: string, page: number, signal?: AbortSignal) {
     const data = await this.get(`/search/${kind === 'people' ? 'person' : 'company'}`, { query: query.slice(0, 64), page }, signal);
     return { entities: entities(data.results, kind === 'people'), next: page < Math.min(data.total_pages || 0, 500) ? page + 1 : undefined };
+  }
+  async searchTitles(query: string, kind: 'movie' | 'tv', page: number, signal?: AbortSignal, animeOnly = false): Promise<CatalogPage> {
+    if (!query.trim() || query.length > 64 || !Number.isInteger(page) || page < 1 || page > 500) throw new ServiceError('CHANGED');
+    const data = await this.get(`/search/${kind}`, { query: query.slice(0, 64), page, include_adult: 'false' }, signal);
+    const results = Array.isArray(data.results) ? data.results : [];
+    const matching = animeOnly ? results.filter((item: any) => item?.original_language === 'ja'
+      && Array.isArray(item.genre_ids) && item.genre_ids.includes(16)) : results;
+    const titles = matching.flatMap((item: unknown) => kind === 'movie' ? movieOf(item) || [] : tvOf(item) || []);
+    return { titles, page, next: page < Math.min(data.total_pages || 0, 500) ? page + 1 : undefined };
   }
   async movies(options: { shelf?: 'trending' | 'rated' | 'genre' | 'similar'; genre?: number; movie?: number; kind?: EntityKind; entity?: number; sort?: MovieSort; page: number }, signal?: AbortSignal): Promise<MoviePage> {
     const { page, sort = 'popular', kind, entity, shelf } = options;

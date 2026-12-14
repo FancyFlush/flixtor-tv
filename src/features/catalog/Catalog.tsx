@@ -7,9 +7,10 @@ import { Button, Menu, palette, Poster, Status, restoreFocus, time } from '../..
 import { Overlay } from '../../ui/Overlay';
 import { TextField, type FieldHandle } from '../../ui/Input';
 import { failureOf, finished, titleKey, type Title, type Viewing } from '../../domain/models';
+import type { BrowseDestination, BrowsePreference } from '../../domain/repository';
 import { ContentError } from '../../ui/ContentError';
 import type { ContentOperation } from '../../ui/content-recovery';
-import { catalogueKey, distinctTitles, nextCataloguePage, resumeEpisode, resumeViewing, searchMode, type SearchMode } from './catalog-state';
+import { catalogueKey, distinctTitles, nextCataloguePage, nextPosterSize, posterLayouts, resumeEpisode, resumeViewing, searchMode, type PosterSize, type SearchMode } from './catalog-state';
 import { activeScope } from '../../ui/focus';
 import { narratePage } from '../../ui/narration';
 import { CINEMETA_TTL, matchPlayableTitle, type DiscoveryTitle } from '../../services/cinemeta';
@@ -17,20 +18,114 @@ import { CINEMETA_TTL, matchPlayableTitle, type DiscoveryTitle } from '../../ser
 import { CatalogShelves, isDiscovery, shelfTitleKey as homeKey, type ShelfTitle as HomeTitle } from './CatalogShelves';
 import { TitleGrid } from './TitleGrid';
 import { EntityResults, movieRoute } from './Discovery';
-import { METADATA_TTL } from '../../services/tmdb';
+import { METADATA_TTL, type CatalogSort, type Movie, type TrendWindow } from '../../services/tmdb';
 import { BrowseShelves } from './BrowseShelves';
 type HomeShelf = { id: string; label: string; titles: HomeTitle[]; continuing?: boolean };
 const genreIds: Record<string, number> = { Action: 28, Adventure: 12, Animation: 16, Comedy: 35, Crime: 80, Documentary: 99, Drama: 18, Family: 10751, Fantasy: 14, History: 36, Horror: 27, Mystery: 9648, Romance: 10749, 'Sci-Fi': 878, Thriller: 53, War: 10752, Western: 37 };
 const genres = ['Action', 'Adventure', 'Animation', 'Biography', 'Comedy', 'Crime', 'Documentary', 'Drama', 'Family', 'Fantasy', 'History', 'Horror', 'Mystery', 'Romance', 'Sci-Fi', 'Thriller', 'War', 'Western'];
-const searchPosterLayouts = { small: { columns: 8, gap: 8 }, medium: { columns: 6, gap: 12 }, large: { columns: 4, gap: 16 } } as const;
-type SearchPosterSize = keyof typeof searchPosterLayouts;
-
-
+const browseGenres: Record<'movies' | 'shows', readonly [string, number][]> = {
+  movies: [['Action', 28], ['Adventure', 12], ['Animation', 16], ['Comedy', 35], ['Crime', 80], ['Documentary', 99], ['Drama', 18], ['Family', 10751], ['Fantasy', 14], ['History', 36], ['Horror', 27], ['Music', 10402], ['Mystery', 9648], ['Romance', 10749], ['Sci-Fi', 878], ['TV Movie', 10770], ['Thriller', 53], ['War', 10752], ['Western', 37]],
+  shows: [['Action & Adventure', 10759], ['Animation', 16], ['Comedy', 35], ['Crime', 80], ['Documentary', 99], ['Drama', 18], ['Family', 10751], ['Kids', 10762], ['Mystery', 9648], ['News', 10763], ['Reality', 10764], ['Sci-Fi & Fantasy', 10765], ['Soap', 10766], ['Talk', 10767], ['War & Politics', 10768], ['Western', 37]],
+};
+const animeGenres: readonly [string, number][] = [
+  ['Action & Adventure', 10759], ['Comedy', 35], ['Drama', 18], ['Family', 10751],
+  ['Kids', 10762], ['Mystery', 9648], ['Sci-Fi & Fantasy', 10765], ['War & Politics', 10768],
+];
+type SearchPage = { titles: Title[]; page: number; source: 'live' | 'local'; notice?: string };
+function cachedTitle(value: unknown): Title | undefined {
+  if (!value || typeof value !== 'object') return;
+  const item = value as Record<string, unknown>;
+  if (typeof item.id !== 'string' || typeof item.path !== 'string' || typeof item.name !== 'string'
+    || item.source !== 'FLIXTOR' && item.source !== 'HIANIME') return;
+  return value as Title;
+}
+function collectCachedTitles(value: unknown, titles: Title[], visited = new Set<object>()) {
+  if (!value || typeof value !== 'object' || visited.has(value)) return;
+  visited.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) collectCachedTitles(item, titles, visited);
+    return;
+  }
+  const item = value as Record<string, unknown>;
+  const title = cachedTitle(item);
+  if (title) titles.push(title);
+  for (const key of ['pages', 'titles']) collectCachedTitles(item[key], titles, visited);
+}
+function localSearch(app: ReturnType<typeof useApp>, query: string, mode: SearchMode): Title[] {
+  const tokens = query.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (!tokens.length) return [];
+  const candidates: Title[] = [];
+  for (const cached of app.queries.getQueryCache().getAll()) {
+    const [root, destination] = cached.queryKey;
+    if (root !== 'catalog-browse' && !(root === 'catalog' && destination === 'search')) continue;
+    collectCachedTitles(cached.state.data, candidates);
+  }
+  return distinctTitles([candidates]).filter(title => (mode === 'anime') === (title.source === 'HIANIME'))
+    .filter(title => {
+      const text = `${title.name} ${title.genres || ''} ${title.synopsis || ''}`.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      return tokens.every(token => text.includes(token));
+    }).slice(0, 60);
+}
 export function Catalog() {
   const app = useApp(), location = useLocation(), navigate = useNavigate(); const [params, setParams] = useSearchParams();
   const destination = () => location.pathname.slice(1) || 'home', query = () => String(params.q || '').slice(0, 64), sort = () => String(params.sort || 'latest');
+  const posterSize = (): PosterSize => app.data.searchPosterSize;
+  const cyclePosterSize = () => app.run(() => app.repo.change(data => { data.searchPosterSize = nextPosterSize(posterSize()); }));
+  const browseDestination = (): BrowseDestination | undefined => ['movies', 'shows', 'anime'].includes(destination()) ? destination() as BrowseDestination : undefined;
+  const browsePreference = () => { const key = browseDestination(); return key ? app.data.browsePreferences[key] : undefined; };
+  const trendWindow = () => ['day', 'week', 'month', 'year', 'all'].includes(String(params.window)) ? String(params.window) as TrendWindow : 'week';
+  const trendWindowLabel = () => trendWindow() === 'day' ? 'Today' : trendWindow() === 'month' ? 'This Month' : trendWindow() === 'year' ? 'This Year' : trendWindow() === 'all' ? 'All Time' : 'This Week';
+  const browseSort = (): CatalogSort => {
+    const value = String(browsePreference()?.sort || params.sort || 'latest');
+    return ['popular', 'rated'].includes(value) || value.startsWith('rating-')
+      ? value === 'popular' ? 'popular' : 'rated'
+      : value === 'best' ? 'rated' : 'latest';
+  };
+  const browsePeriod = (): TrendWindow => {
+    const value = String(browsePreference()?.period || params.period || params.window || (/^rating-(day|week|month|year)$/.exec(String(params.sort))?.[1] || 'week'));
+    return ['day', 'week', 'month', 'year', 'all'].includes(value) ? value as TrendWindow : 'week';
+  };
+  const browseSortLabel = () => browseSort() === 'popular' ? 'Most popular' : browseSort() === 'rated' ? 'Best rated' : 'Latest';
+  const browsePeriodLabel = () => browsePeriod() === 'day' ? 'Today' : browsePeriod() === 'month' ? 'This Month' : browsePeriod() === 'year' ? 'This Year' : browsePeriod() === 'all' ? 'All Time' : 'This Week';
+  const browseGenreOptions = (): readonly [string, number][] => {
+    const current = destination();
+    if (current === 'anime') return animeGenres;
+    return current === 'movies' || current === 'shows' ? browseGenres[current] : [];
+  };
+  const trendGenreId = () => {
+    const preference = browsePreference();
+    const id = Number(preference && preference.genreId !== undefined ? preference.genreId : params.trendGenre);
+    return browseGenreOptions().some(([, genreId]) => genreId === id) ? id : undefined;
+  };
+  const trendGenreLabel = () => browseGenreOptions().find(([, id]) => id === trendGenreId())?.[0] || '';
+  function choosePopularWindow(value: string) {
+    const switchShelf = !!params.shelf && params.shelf !== 'popular';
+    setTrendMenu(false);
+    setParams({ window: value, shelf: switchShelf ? 'popular' : params.shelf, sort: switchShelf ? undefined : params.sort, page: undefined });
+  }
+  function chooseBrowseSort(value: CatalogSort) {
+    saveBrowsePreference({ sort: value, period: browsePeriod() });
+    setParams({ sort: value, shelf: undefined, page: undefined, window: undefined, period: value === 'latest' ? undefined : browsePeriod() });
+  }
+  function chooseBrowsePeriod(value: string) {
+    if (['day', 'week', 'month', 'year', 'all'].includes(value)) saveBrowsePreference({ period: value as TrendWindow });
+    setParams({ period: value, shelf: undefined, page: undefined });
+  }
+  function chooseBrowseGenre(id?: number) {
+    saveBrowsePreference({ genreId: id ?? null });
+    setParams({ trendGenre: id, shelf: undefined, page: undefined });
+  }
+  function saveBrowsePreference(preference: Partial<BrowsePreference>) {
+    const key = browseDestination();
+    if (!key) return;
+    void app.run(() => app.repo.change(data => {
+      data.browsePreferences[key] = { ...data.browsePreferences[key], ...preference };
+    }));
+  }
   const mode = () => searchMode(params.mode);
-  const filterKey = () => String(params.shelf || '') + String(params.genre || '') + JSON.stringify(catalogueKey(destination(), query(), sort(), app.profileId(), app.authRevision(), mode(), app.data.animeBaseUrl));
+  const filterKey = () => String(params.shelf || '') + String(params.genre || '') + String(params.window || '') + String(params.period || '') + String(params.trendGenre || '') + JSON.stringify(catalogueKey(destination(), query(), sort(), app.profileId(), app.authRevision(), mode(), app.data.animeBaseUrl));
+  const [searchNotice, setSearchNotice] = createSignal('');
+  createEffect(on(() => [destination(), query(), mode()] as const, () => setSearchNotice('')));
   function changeSearch(value: string, next: SearchMode = mode(), replace = true) {
     if (value !== query() || next !== mode()) {
       app.browseOrigins.delete(JSON.stringify(catalogueKey('search', value, sort(), app.profileId(), app.authRevision(), next, app.data.animeBaseUrl)));
@@ -38,9 +133,10 @@ export function Catalog() {
     setParams({ mode: next === 'media' ? undefined : next, q: value || undefined, page: undefined }, { replace });
   }
   narratePage(() => destination() === 'search' ? 'Search' : destination() === 'home' ? 'Home' : destination() === 'shows' ? 'TV shows' : destination() === 'list' ? 'My List' : destination() === 'continue' ? 'Continue Watching' : destination() === 'anime' ? 'Anime' : 'Movies');
-  const [sortMenu, setSortMenu] = createSignal(false);
+  const [sortMenu, setSortMenu] = createSignal(false), [trendMenu, setTrendMenu] = createSignal(false);
   const home = createQuery(() => ({ queryKey: ['home', app.profileId(), app.authRevision()], enabled: destination() === 'home', queryFn: ({ signal }) => app.flixtor.home(signal), retry: 1 }));
-  const trending = createQuery(() => ({ queryKey: ['tmdb', 'trending'], enabled: destination() === 'home' && !!app.host.tmdb, staleTime: METADATA_TTL, retry: false, queryFn: ({ signal }) => app.tmdb.movies({ shelf: 'trending', page: 1 }, signal) }));
+  const trendingMovies = createQuery(() => ({ queryKey: ['tmdb', 'trending', 'movie', trendWindow()], enabled: destination() === 'home' && !!app.host.tmdb, staleTime: METADATA_TTL, retry: false, queryFn: ({ signal }) => app.tmdb.trending('movie', trendWindow(), 1, signal) }));
+  const trendingSeries = createQuery(() => ({ queryKey: ['tmdb', 'trending', 'tv', trendWindow()], enabled: destination() === 'home' && !!app.host.tmdb, staleTime: METADATA_TTL, retry: false, queryFn: ({ signal }) => app.tmdb.trending('tv', trendWindow(), 1, signal) }));
   const topRated = createQuery(() => ({ queryKey: ['tmdb', 'rated'], enabled: destination() === 'home' && !!app.host.tmdb, staleTime: METADATA_TTL, retry: false, queryFn: ({ signal }) => app.tmdb.movies({ shelf: 'rated', page: 1 }, signal) }));
   const popularMovies = createQuery(() => ({ queryKey: ['discovery', 'movie', 'top'], enabled: destination() === 'home', queryFn: ({ signal }) => app.cinemeta.catalog('movie', 'top', undefined, signal), staleTime: CINEMETA_TTL, retry: false }));
   const featuredMovies = createQuery(() => ({ queryKey: ['discovery', 'movie', 'imdbRating'], enabled: destination() === 'home', queryFn: ({ signal }) => app.cinemeta.catalog('movie', 'imdbRating', undefined, signal), staleTime: CINEMETA_TTL, retry: false }));
@@ -56,31 +152,103 @@ export function Catalog() {
     queryKey: catalogueKey(destination(), query(), sort(), app.profileId(), app.authRevision(), mode(), app.data.animeBaseUrl),
     initialPageParam: 1, maxPages: 8,
     enabled: destination() === 'search' && ['media', 'anime'].includes(mode()) && !!query().trim(),
-    queryFn: ({ pageParam, signal }) => mode() === 'anime' ? app.anime.browse(query(), pageParam, signal) : app.flixtor.search(query(), pageParam, signal),
-    getNextPageParam: (last, pages, page) => nextCataloguePage(last, pages, page),
+    queryFn: async ({ pageParam, signal }): Promise<SearchPage> => {
+      const currentMode = mode(), searchTerm = query();
+      const kinds: Array<'movie' | 'tv'> = currentMode === 'anime' ? ['tv'] : ['movie', 'tv'];
+      const metadataRequest = app.host.tmdb
+        ? Promise.all(kinds.map(kind =>
+          app.tmdb.searchTitles(searchTerm, kind, pageParam, signal, currentMode === 'anime')))
+        : Promise.resolve([]);
+      const providerRequest = currentMode === 'anime'
+        ? app.anime.browse(searchTerm, pageParam, signal)
+        : app.flixtor.search(searchTerm, pageParam, signal);
+      const [metadataResult, providerResult] = await Promise.allSettled([metadataRequest, providerRequest]);
+      if (signal.aborted) throw new DOMException('Search cancelled', 'AbortError');
+      const metadata = metadataResult.status === 'fulfilled' ? metadataResult.value.flatMap(result => result.titles) : [];
+      if (providerResult.status === 'fulfilled' && providerResult.value.length) {
+        const titles = providerResult.value.map(title => {
+          const match = metadata.find(item => matchPlayableTitle(item, [title]));
+          return match ? {
+            ...title,
+            poster: title.poster || match.poster,
+            backdrop: title.backdrop || match.backdrop,
+            year: title.year || match.year,
+            rating: match.rating || title.rating,
+            genres: title.genres || match.genres.join(', '),
+            synopsis: title.synopsis || match.synopsis,
+          } : title;
+        });
+        const notice = metadataResult.status === 'rejected' ? 'TMDB metadata is unavailable; showing live provider results.' : '';
+        setSearchNotice(notice);
+        return { titles, page: pageParam, source: 'live', notice: notice || undefined };
+      }
+      if (providerResult.status === 'rejected' && failureOf(providerResult.reason) === 'CHANGED') throw providerResult.reason;
+      const saved = localSearch(app, searchTerm, currentMode);
+      if (saved.length) {
+        const notice = providerResult.status === 'rejected'
+        ? `${currentMode === 'anime' ? 'HiAnime' : 'FlixTor'} is unavailable. Showing saved local matches.`
+        : 'No live matches. Showing saved local matches.';
+        setSearchNotice(notice);
+        return { titles: saved, page: pageParam, source: 'local', notice };
+      }
+      if (providerResult.status === 'rejected') throw providerResult.reason;
+      setSearchNotice('');
+      return { titles: [], page: pageParam, source: 'live' };
+    },
+    getNextPageParam: (last, pages, page) => last.source === 'local' ? undefined : nextCataloguePage(last.titles, pages.map(item => item.titles), page),
     retry: (count, error) => failureOf(error) === 'NETWORK' && count < 1,
   }));
   const library = () => app.data.libraries[app.profileId()];
   const continuing = () => library()?.viewing.filter(v => !finished(v)) || [];
-  const seed = () => library()?.viewing.filter(v => v.title.source !== 'HIANIME' && v.title.type !== 'SERIES' && !v.title.path.startsWith('/watch/tv/')).at(0)?.title;
-  const seedMovie = createQuery(() => ({ queryKey: ['tmdb', 'seed', app.profileId(), seed()?.imdb, seed()?.name, seed()?.year], enabled: destination() === 'home' && !!app.host.tmdb && !!seed(), staleTime: METADATA_TTL, retry: false, queryFn: ({ signal }) => app.tmdb.identify(seed()!, signal) }));
-  const similar = createQuery(() => ({ queryKey: ['tmdb', 'similar', app.profileId(), seedMovie.data?.tmdbId], enabled: destination() === 'home' && !!seedMovie.data, staleTime: METADATA_TTL, retry: false, queryFn: ({ signal }) => app.tmdb.movies({ shelf: 'similar', movie: seedMovie.data!.tmdbId, page: 1 }, signal) }));
-  const discoveryQueries = () => [popularMovies, featuredMovies, popularSeries, featuredSeries];
+  const watchedMovies = () => {
+    const seen = new Set<string>();
+    return (library()?.viewing || []).filter(({ title, position }) => {
+      if (position <= 1000 || title.source === 'HIANIME' || title.type === 'SERIES' || title.path.startsWith('/watch/tv/')) return false;
+      const key = titleKey(title);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).slice(0, 4).map(viewing => viewing.title);
+  };
+  const recommendations = createQuery(() => ({
+    queryKey: ['tmdb', 'personalized', app.profileId(), app.authRevision(), ...watchedMovies().map(title => [titleKey(title), title.name, title.year, title.imdb])],
+    enabled: destination() === 'home' && !!app.host.tmdb && watchedMovies().length > 0,
+    staleTime: METADATA_TTL, retry: false,
+    queryFn: async ({ signal }) => {
+      const identities = await Promise.all(watchedMovies().map(title => app.tmdb.identify(title, signal)));
+      const seeds = identities.filter((movie): movie is Movie => !!movie);
+      const pages = await Promise.all(seeds.map(movie => app.tmdb.movies({ shelf: 'similar', movie: movie.tmdbId, page: 1 }, signal)));
+      const watchedIds = new Set(seeds.map(movie => movie.tmdbId));
+      const candidates = new Map<number, { movie: Movie; score: number }>();
+      for (const page of pages) for (const movie of page.titles) {
+        if (watchedIds.has(movie.tmdbId)) continue;
+        const candidate = candidates.get(movie.tmdbId);
+        if (candidate) candidate.score++;
+        else candidates.set(movie.tmdbId, { movie, score: 1 });
+      }
+      return [...candidates.values()]
+        .sort((a, b) => b.score - a.score || (b.movie.popularity || 0) - (a.movie.popularity || 0) || a.movie.name.localeCompare(b.movie.name))
+        .slice(0, 24).map(candidate => candidate.movie);
+    },
+  }));
+  const discoveryQueries = () => [trendingMovies, trendingSeries, popularMovies, featuredMovies, popularSeries, featuredSeries, recommendations];
   const discoveryLoading = () => discoveryQueries().some(query => query.isPending);
   const shelves = createMemo<HomeShelf[]>(() => {
     const resume: HomeShelf[] = continuing().length ? [{ id: 'continue', label: 'Continue Watching', titles: distinctTitles([continuing().map(v => v.title)]), continuing: true }] : [];
+    const personalized: HomeShelf[] = recommendations.data?.length
+      ? [{ id: 'movies-recommended', label: 'Recommended from your watch history', titles: recommendations.data }]
+      : [];
     const curated: HomeShelf[] = [
-      { id: 'movies-popular', label: trending.data?.titles.length ? 'Trending Movies' : 'Popular Movies', titles: trending.data?.titles.length ? trending.data.titles : popularMovies.data || [] },
+      { id: 'movies-popular', label: `Popular Movies · ${trendWindowLabel()}`, titles: trendingMovies.data?.titles.length ? trendingMovies.data.titles : popularMovies.data || [] },
       { id: 'movies-rated', label: topRated.data?.titles.length ? 'Top Rated Movies' : 'Featured Movies', titles: topRated.data?.titles.length ? topRated.data.titles : featuredMovies.data || [] },
-      ...(similar.data?.titles.length ? [{ id: 'movies-similar', label: `More like ${seed()?.name}`, titles: similar.data.titles }] : []),
-      { id: 'series-popular', label: 'Popular Series', titles: popularSeries.data || [] },
+      { id: 'series-popular', label: `Popular TV · ${trendWindowLabel()}`, titles: trendingSeries.data?.titles.length ? trendingSeries.data.titles : popularSeries.data || [] },
       { id: 'series-featured', label: 'Featured Series', titles: featuredSeries.data || [] },
       ...(genre() ? [{ id: 'genre-movies', label: `${genre()} Movies`, titles: genreMovies.data || [] }, { id: 'genre-series', label: `${genre()} Series`, titles: genreSeries.data || [] }] : []),
     ].filter(shelf => shelf.titles.length);
     const fallback = !curated.length ? (home.data || []).map(shelf => ({ ...shelf, id: `provider:${shelf.label}` })) : [];
-    return [...resume, ...(curated.length ? curated : fallback)];
+    return [...personalized, ...resume, ...(curated.length ? curated : fallback)];
   });
-  const titles = createMemo(() => destination() === 'list' ? library()?.favorites || [] : destination() === 'continue' ? distinctTitles([continuing().map(v => v.title)]) : distinctTitles(remote.data?.pages || []));
+  const titles = createMemo(() => destination() === 'list' ? library()?.favorites || [] : destination() === 'continue' ? distinctTitles([continuing().map(v => v.title)]) : distinctTitles(remote.data?.pages.map(page => page.titles) || []));
   const [highlighted, setHighlighted] = createSignal<HomeTitle>();
   const [availabilityMessage, setAvailabilityMessage] = createSignal('');
   const [checkingId, setCheckingId] = createSignal('');
@@ -112,12 +280,17 @@ export function Catalog() {
     app.lastFocus = focus; navigate(`/detail?title=${encodeURIComponent(titleKey(title))}`);
   }
   async function openDiscovery(item: DiscoveryTitle, focus: string) {
-    if (app.host.tmdb && item.type === 'movie') { app.lastFocus = focus; navigate(movieRoute(item)); return; }
+    if (destination() !== 'anime' && app.host.tmdb && item.type === 'movie') { app.lastFocus = focus; navigate(movieRoute(item)); return; }
     availabilityRequest?.abort(); const request = new AbortController(); availabilityRequest = request;
-    setCheckingId(homeKey(item)); setAvailabilityMessage('Checking FlixTor availability…');
-    try { const candidates = await app.queries.fetchQuery({ queryKey: ['availability', 'cinemeta', item.id, item.name, item.year, item.type, app.profileId(), app.authRevision()], queryFn: ({ signal }) => app.flixtor.search(item.name, 1, request.signal) });
+    const animeDiscovery = destination() === 'anime';
+    const provider = animeDiscovery ? 'HiAnime' : 'FlixTor';
+    setCheckingId(homeKey(item)); setAvailabilityMessage(`Checking ${provider} availability…`);
+    try { const candidates = await app.queries.fetchQuery({
+      queryKey: ['availability', animeDiscovery ? 'anime' : 'cinemeta', item.id, item.name, item.year, item.type, app.profileId(), app.authRevision(), ...(animeDiscovery ? [app.data.animeBaseUrl] : [])],
+      queryFn: () => animeDiscovery ? app.anime.browse(item.name, 1, request.signal) : app.flixtor.search(item.name, 1, request.signal),
+    });
       if (request.signal.aborted) return; const match = matchPlayableTitle(item, candidates);
-      if (match) { setAvailabilityMessage(''); open(match, focus); } else setAvailabilityMessage(`${item.name} is not available on FlixTor.`);
+      if (match) { setAvailabilityMessage(''); open(match, focus); } else setAvailabilityMessage(`${item.name} is not available on ${provider}.`);
     } catch (error) { if (!request.signal.aborted) setAvailabilityFailure({ id: 'availability', error, retry: () => openDiscovery(item, focus) }); }
     finally { if (availabilityRequest === request) { availabilityRequest = undefined; setCheckingId(''); } }
   }
@@ -160,12 +333,19 @@ export function Catalog() {
         remember(rail, index, id, shelf, homeKey(title)); highlight(title);
       };
       const heading = () => (
-          <Row width={1728} height={82} gap={24} skipFocus={!['movies', 'shows'].includes(destination())}
+          <Row width={1728} height={82} gap={18} skipFocus={!categoryBrowse()}
             onUp={() => restoreFocus(`nav-${destination() === 'continue' ? 'home' : destination()}`)}>
-            <text skipFocus width={800} height={76} fontSize={54} fontFamily="Roboto700" maxLines={1}>{destination() === 'shows' ? 'TV shows' : destination() === 'list' ? 'My List' : destination() === 'continue' ? 'Continue Watching' : destination() === 'anime' ? 'Anime' : 'Movies'}</text>
-            <Show when={['movies', 'shows'].includes(destination())}><Button id="catalog-sort" label={sort() === 'best' ? 'Top rated' : sort() === 'name' ? 'A–Z' : 'Latest'} width={220} action={() => setSortMenu(true)} /></Show>
-            <Show when={destination() === 'movies' && app.host.tmdb}><Button label="Explore genres" width={280} action={() => setGenreMenu(true)} /></Show>
-            <Show when={delayed() && destination() !== 'search'}><text skipFocus width={280} height={54} fontSize={24} color={palette.muted}>{remote.isFetchingNextPage ? 'Loading more…' : 'Refreshing…'}</text></Show>
+            <text skipFocus width={360} height={76} fontSize={54} fontFamily="Roboto700" maxLines={1}>{destination() === 'shows' ? 'TV shows' : destination() === 'list' ? 'My List' : destination() === 'continue' ? 'Continue Watching' : destination() === 'anime' ? 'Anime' : 'Movies'}</text>
+            <Show when={categoryBrowse()}>
+              <Button label={`Sort by: ${browseSortLabel()}`} width={255} selected={sortMenu()} action={() => setSortMenu(true)} />
+              <Show when={browseSort() !== 'latest'}>
+                <Button label={`Period: ${browsePeriodLabel()}`} width={240} action={() => setTrendMenu(true)} />
+              </Show>
+              <Button label={`Genre: ${trendGenreLabel() || 'All genres'}`} width={250} action={() => setGenreMenu(true)} />
+              <Button id="browse-poster-size" label={`Poster size: ${posterSize()}`} icon={`grid-${posterSize()}`} iconOnly iconSize={40} width={128} selected action={cyclePosterSize} />
+              <Show when={!app.host.tmdb}><text skipFocus width={450} height={48} fontSize={18} color={palette.muted}>Provider filters are best-effort; popularity windows may be approximate.</text></Show>
+            </Show>
+            <Show when={delayed() && destination() !== 'search'}><text skipFocus width={220} height={54} fontSize={24} color={palette.muted}>{remote.isFetchingNextPage ? 'Loading more…' : 'Refreshing…'}</text></Show>
           </Row>
       );
       return <Show when={homeLayout} fallback={
@@ -182,13 +362,13 @@ export function Catalog() {
               viewing={continuing()} focus={(title, index) => { remember(0, index, focusId(0, title)); highlight(title); }} open={title => open(title, focusId(0, title))} end={loadMore} /></Show>
           </>}>
             <SearchResults mode={mode()} switchMode={(next, value) => changeSearch(value, next, false)}
-              query={query()} change={value => changeSearch(value)} titles={titles()} pending={pending()} error={error()} retry={retry} prefix={filterKey()}
+              query={query()} change={value => changeSearch(value)} titles={titles()} notice={searchNotice} pending={pending()} fetching={remote.isFetching} error={error()} retry={retry} prefix={filterKey()}
               initial={app.browseOrigins.get(filterKey())?.item || 0} restore={!!app.browseOrigins.get(filterKey())} focus={(title, index) => remember(0, index, `${filterKey()}:0:${titleKey(title)}`)} open={title => open(title, `${filterKey()}:0:${titleKey(title)}`)} end={loadMore} />
           </Show>
 
           </>}>
-            <BrowseShelves full={String(params.shelf || '')} header={heading()} destination={destination()} sort={sort()} query={query()} prefix={key} origin={origin}
-              viewing={continuing()} focus={shelfFocus} open={open} />
+            <BrowseShelves header={heading()} destination={destination()} sort={browseSort()} period={browsePeriod()} posterSize={posterSize()} prefix={key} initial={origin?.item || 0}
+              viewing={continuing()} genreId={trendGenreId()} genreLabel={trendGenreLabel()} focus={shelfFocus} open={chooseHomeTitle} />
           </Show>
         </Column>
       }>
@@ -217,10 +397,12 @@ export function Catalog() {
                 </>}>
                   {item => <Button id="hero-find" label="Details" icon="play" primary autofocus={!origin} width={290} disabled={!!checkingId()} action={() => void app.run(() => openDiscovery(item(), focusId(0, item())))} />}
                 </Show>
+                <Button label={`Popular: ${trendWindowLabel()}`} width={280} action={() => setTrendMenu(true)} />
                 <Button label={genre() ? `Genre: ${genre()}` : 'Browse genres'} icon="film" width={290} action={() => setGenreMenu(true)} />
                 <Show when={home.isError}><Button label="Refresh catalogue" action={() => void home.refetch()} /></Show>
               </Row>
               <Show when={availabilityMessage()}><Status width={1000} message={availabilityMessage()} error={!checkingId()} /></Show>
+              <Show when={recommendations.error && watchedMovies().length}><Status width={1000} message="Personalized recommendations could not be loaded." error /></Show>
             </>;
             }}</Show>
           </Column>
@@ -230,32 +412,48 @@ export function Catalog() {
       </Show>;
     }}</Show>
     <ContentError screenKey={filterKey()} operations={recoveryOperations()} />
-    <Show when={sortMenu()}><Overlay title="Sort titles" close={() => setSortMenu(false)} width={700} height={510}><Menu width={620} height={438} title="Sort titles" options={[
-      ['latest', 'Latest'], ['best', 'Top rated'], ['name', 'A–Z'],
-    ].map(([value, label]) => ({ id: value, label, selected: sort() === value, action: () => { setSortMenu(false); setParams({ sort: value, shelf: params.shelf ? value : undefined, page: undefined, window: undefined }); } }))} /></Overlay></Show>
+      <Show when={sortMenu()}><Overlay title="Choose sort order" close={() => setSortMenu(false)} width={700} height={430}><Menu width={620} height={360} title="Sort by" options={[
+        { id: 'latest', label: 'Latest', selected: browseSort() === 'latest', action: () => { setSortMenu(false); chooseBrowseSort('latest'); } },
+        { id: 'popular', label: 'Most popular', selected: browseSort() === 'popular', action: () => { setSortMenu(false); chooseBrowseSort('popular'); } },
+        { id: 'rated', label: 'Best rated', selected: browseSort() === 'rated', action: () => { setSortMenu(false); chooseBrowseSort('rated'); } },
+      ]} /></Overlay></Show>
+    <Show when={trendMenu()}><Overlay title={categoryBrowse() ? 'Choose time period' : 'Popular titles'} close={() => setTrendMenu(false)} width={700} height={510}><Menu width={620} height={438} title={categoryBrowse() ? 'Time period' : 'Most popular'} options={[
+      ['day', 'Today'], ['week', 'This Week'], ['month', 'This Month'], ['year', 'This Year'], ...(categoryBrowse() ? [['all', 'All Time']] : []),
+    ].map(([value, label]) => ({ id: value, label, selected: categoryBrowse() ? browsePeriod() === value : trendWindow() === value, action: () => {
+      if (categoryBrowse()) { setTrendMenu(false); chooseBrowsePeriod(value); }
+      else choosePopularWindow(value);
+    } }))} /></Overlay></Show>
     <Show when={genreMenu()}><Overlay title="Discover by genre" close={() => setGenreMenu(false)} width={760} height={740}><Menu width={680} height={660} title="Discover by genre" back={() => setGenreMenu(false)} options={[
-      { id: 'all', label: 'All genres', selected: !genre(), action: () => { setGenre(''); setGenreMenu(false); } },
-      ...genres.filter(value => destination() !== 'movies' || genreIds[value]).map(value => ({ id: value, label: value, selected: genre() === value, action: () => { setGenreMenu(false); if (destination() === 'movies') navigate(`/discover?genre=${genreIds[value]}&name=${encodeURIComponent(value + ' movies')}`); else setGenre(value); } })),
+      { id: 'all', label: 'All genres', selected: ['movies', 'shows'].includes(destination()) ? !trendGenreId() : !genre(), action: () => {
+        setGenreMenu(false);
+        if (categoryBrowse()) chooseBrowseGenre();
+        else setGenre('');
+      } },
+      ...( categoryBrowse()
+        ? browseGenreOptions().map(([label, id]) => ({ id: label, label, selected: trendGenreId() === id, action: () => { setGenreMenu(false); chooseBrowseGenre(id); } }))
+        : genres.map(value => ({ id: value, label: value, selected: genre() === value, action: () => { setGenreMenu(false); setGenre(value); } }))
+      ),
     ]} /></Overlay></Show>
   </>;
 }
 
 
-function SearchResults(props: { mode: SearchMode; switchMode(mode: SearchMode, query: string): void; query: string; change(value: string): void; titles: Title[]; pending: boolean; error: unknown; retry(): void; prefix: string; initial: number; restore: boolean; focus(title: Title, index: number): void; open(title: Title): void; end(): void }) {
+function SearchResults(props: { mode: SearchMode; switchMode(mode: SearchMode, query: string): void; query: string; change(value: string): void; titles: Title[]; notice(): string | undefined; pending: boolean; fetching: boolean; error: unknown; retry(): void; prefix: string; initial: number; restore: boolean; focus(title: Title, index: number): void; open(title: Title): void; end(): void }) {
   const app = useApp(); const [draft, setDraft] = createSignal(props.query);
+  const [notice, setNotice] = createSignal('');
+  createEffect(() => setNotice(props.notice() || ''));
   const [firstEntityFocus, setFirstEntityFocus] = createSignal('');
+  const [submittedQuery, setSubmittedQuery] = createSignal<string>();
+  let submittedRequestStarted = false, submitFocusFrame = 0;
   const [selected, setSelected] = createSignal<Title>(), [previewTitle, setPreviewTitle] = createSignal<Title>();
   const [gridFocus, setGridFocus] = createSignal<{ prefix: string; index: number }>();
-  const posterSize = () => app.data.searchPosterSize;
+  const posterSize = (): PosterSize => app.data.searchPosterSize;
   const gridInitial = (prefix: string) => {
     const saved = gridFocus();
     return saved?.prefix === prefix ? saved.index : props.initial;
   };
-  const setPosterSize = (size: SearchPosterSize) => app.run(() => app.repo.change(data => { data.searchPosterSize = size; }));
-  const cyclePosterSize = () => {
-    const sizes = Object.keys(searchPosterLayouts) as SearchPosterSize[];
-    setPosterSize(sizes[(sizes.indexOf(posterSize()) + 1) % sizes.length]);
-  };
+  const setPosterSize = (size: PosterSize) => app.run(() => app.repo.change(data => { data.searchPosterSize = size; }));
+  const cyclePosterSize = () => setPosterSize(nextPosterSize(posterSize()));
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
   let backdropTimer: ReturnType<typeof setTimeout> | undefined;
   const selectTitle = (title: Title) => {
@@ -282,7 +480,7 @@ function SearchResults(props: { mode: SearchMode; switchMode(mode: SearchMode, q
   }));
   onCleanup(() => { clearTimeout(previewTimer); clearTimeout(backdropTimer); });
   let field: FieldHandle | undefined, timer: ReturnType<typeof setTimeout> | undefined;
-  createEffect(on(() => [props.query, props.mode] as const, ([value]) => { clearTimeout(timer); setDraft(value); }));
+  createEffect(on(() => [props.query, props.mode] as const, ([value]) => { clearTimeout(timer); setDraft(value); setFirstEntityFocus(''); }));
   const change = (value: string) => { setDraft(value); clearTimeout(timer); timer = setTimeout(() => props.change(value.trim().slice(0, 64)), 300); };
   const label = () => props.mode === 'anime' ? 'Search anime' : props.mode === 'people' ? 'Search actors and directors' : props.mode === 'studios' ? 'Search production studios' : 'Search films and TV shows';
   const switchMode = (mode: SearchMode) => { if (mode === props.mode) return; clearTimeout(timer); props.switchMode(mode, draft().trim().slice(0, 64)); };
@@ -291,6 +489,8 @@ function SearchResults(props: { mode: SearchMode; switchMode(mode: SearchMode, q
     const query = value.trim().slice(0, 64);
     setDraft(query);
     props.change(query);
+    submittedRequestStarted = false;
+    setSubmittedQuery(query || undefined);
   };
   const focusField = () => { clearTimeout(timer); field?.focus(); };
   const rightToResults = () => {
@@ -298,6 +498,22 @@ function SearchResults(props: { mode: SearchMode; switchMode(mode: SearchMode, q
     if (first) return restoreFocus(`${props.prefix}:0:${titleKey(first)}`);
     return firstEntityFocus() ? restoreFocus(firstEntityFocus()) : false;
   };
+  const focusResults = (attempt = 0) => {
+    submitFocusFrame = requestAnimationFrame(() => {
+      if (!rightToResults() && attempt < 5) focusResults(attempt + 1);
+    });
+  };
+  createEffect(on(() => [submittedQuery(), props.query, props.fetching, props.titles[0], firstEntityFocus(), props.error] as const,
+    ([submitted, query, fetching, first, entity, error]) => {
+      if (!submitted || submitted !== query) return;
+      if (fetching) { submittedRequestStarted = true; return; }
+      if (first || entity) {
+        setSubmittedQuery(undefined);
+        cancelAnimationFrame(submitFocusFrame);
+        focusResults();
+      } else if (error || submittedRequestStarted) setSubmittedQuery(undefined);
+    }));
+  onCleanup(() => cancelAnimationFrame(submitFocusFrame));
   const previewMatches = () => !!previewTitle() && !!selected() && titleKey(previewTitle()!) === titleKey(selected()!);
   const synopsis = () => selected()?.synopsis || (previewMatches() ? preview.data?.title.synopsis : '');
   const previewMessage = () => !selected() ? 'Choose a title to see its description.'
@@ -325,13 +541,13 @@ function SearchResults(props: { mode: SearchMode; switchMode(mode: SearchMode, q
             <view y={12} width={400} height={76}>
               <TextField id="search-field" label={label()} placeholder="Search" value={draft()} change={change} width={400} maxLength={64} autofocus={!props.restore}
                 activate={focusField} handle={handle => field = handle} up={() => restoreFocus(`search-mode-${props.mode}`)}
-                down={() => restoreFocus('search-poster-size')} right={rightToResults} submit={() => submit()} />
+                down={() => restoreFocus(app.host.voice ? 'search-voice' : 'search-poster-size')} right={rightToResults} submit={() => submit()} />
             </view>
           </view>
           <Show when={app.host.voice}>
             <Button id="search-voice" label="Voice search" icon="microphone" width={400} height={64} action={() => app.run(async () => {
               const text = await app.platform.call<string | null>('voice.search');
-              if (text) { const value = text.trim().slice(0, 64); setDraft(value); submit(value); field?.focus(); }
+              if (text) submit(text);
             })} />
           </Show>
           <Show when={!props.query}><Status width={400} message="Use your remote or type a title." /></Show>
@@ -346,14 +562,14 @@ function SearchResults(props: { mode: SearchMode; switchMode(mode: SearchMode, q
         </Column>
         <Column width={1296} height={710} gap={12} scroll="none" onLeft={() => restoreFocus('search-field')}>
           <Row width={1296} height={64} gap={12}>
-            <view skipFocus width={1156} height={64} />
+            <Button label={notice()} action={() => {}} width={1156} height={64} fontSize={21} quiet disabled={!notice()} />
             <Button id="search-poster-size" label={`Poster size: ${posterSize()}`} icon={`grid-${posterSize()}`} iconOnly iconSize={40} width={128} height={64} selected action={cyclePosterSize} />
           </Row>
           <Show when={props.pending}><Status width={1296} message="Searching…" /></Show>
           <Show when={['media', 'anime'].includes(props.mode) && props.query && !props.pending && !props.error && !props.titles.length}><Status width={1296} message={`No results for “${props.query}”. Try a different title.`} /></Show>
           <Show when={props.mode === 'people' || props.mode === 'studios' ? props.prefix : undefined} keyed>{prefix => <EntityResults kind={props.mode as 'people' | 'studios'} query={props.query} prefix={prefix} width={1296} firstFocus={setFirstEntityFocus} />}</Show>
           <Show when={props.prefix} keyed>{prefix => <Show when={posterSize()} keyed>{size => <Show when={props.titles.length}>
-            <TitleGrid titles={props.titles} prefix={prefix} columns={searchPosterLayouts[size].columns} rowGap={searchPosterLayouts[size].gap} width={1296} height={634} initial={gridInitial(prefix)} autofocus={props.restore} compact focus={(title, index) => { setGridFocus({ prefix, index }); selectTitle(title); props.focus(title, index); }} open={props.open} end={props.end} />
+            <TitleGrid titles={props.titles} prefix={prefix} columns={posterLayouts[size].columns} rowGap={posterLayouts[size].gap} width={1296} height={634} initial={gridInitial(prefix)} autofocus={props.restore} compact focus={(title, index) => { setGridFocus({ prefix, index }); selectTitle(title); props.focus(title, index); }} open={props.open} end={props.end} />
           </Show>}</Show>}</Show>
         </Column>
       </Row>

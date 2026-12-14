@@ -1,0 +1,23 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "FlixTor TV browser preview",
+			"type": "shell",
+			"command": "npm",
+			"args": [
+				"run",
+				"start:fixtures",
+				"--",
+				"--host",
+				"0.0.0.0",
+				"--port",
+				"5174",
+				"--strictPort"
+			],
+			"isBackground": true,
+			"problemMatcher": [],
+			"group": "build"
+		}
+	]
+}

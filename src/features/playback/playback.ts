@@ -237,6 +237,7 @@ export function createPlayback(platform: Platform, repo: Repository, flixtor: Fl
   async function stop(destination?: string) { const work = cancel(), token = request; await work; if (token === request) leave(destination); }
   return {
     state, start, stop, cancel, command, next, save, effectiveAction,
+    toggle() { return command(state.event?.playing ? 'pause' : 'play'); },
     seekBy(delta: number) { return seekRemote(delta, false); },
     seekHidden(delta: number) { return seekRemote(delta, true); },
     interact() { clearSeekHud(); attendance.interact(); interactionAt = performance.now(); set('controls', true); },

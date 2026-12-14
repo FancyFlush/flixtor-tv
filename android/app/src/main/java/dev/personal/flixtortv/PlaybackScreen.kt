@@ -861,9 +861,7 @@ private enum class PlayerSettingsPage { ROOT, QUALITY, AUDIO, SUBTITLES, AUTOPLA
                 }
 
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-
-                    if (!controls && !skipFocused && !ended) { controls = true; true } else false
-
+                    if (!ended) { if (player.playWhenReady) player.pause() else player.play(); true } else false
                 }
 
                 KeyEvent.KEYCODE_DPAD_DOWN -> {

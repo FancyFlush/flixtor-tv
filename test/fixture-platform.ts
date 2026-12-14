@@ -43,8 +43,18 @@ export function fixturePlatform(): Platform {
       const discovery = url.hostname === 'cinemeta-catalogs.strem.io' ? (() => {
         const [, type, catalog] = /\/catalog\/(movie|series)\/([^/.]+)\.json$/.exec(path) || [];
         const metas = type === 'movie'
-          ? catalog === 'imdbRating' ? [{ id: 'tt1234568', type, name: 'Quiet Harbour', releaseInfo: '2026', poster: 'https://image.tmdb.org/t/p/w500/quiet.jpg', background: 'https://image.tmdb.org/t/p/original/quiet-bg.jpg', genres: ['Drama'], description: 'A fixture film.', imdbRating: '8.1' }] : [{ id: 'tt1234567', type, name: 'Northbound', releaseInfo: '2026', poster: 'https://image.tmdb.org/t/p/w500/north.jpg', background: 'https://image.tmdb.org/t/p/original/north-bg.jpg', genres: ['Adventure'], description: 'A fixture film.', imdbRating: '7.8' }, { id: 'tt1234568', type, name: 'Quiet Harbour', releaseInfo: '2026', poster: 'https://image.tmdb.org/t/p/w500/quiet.jpg', background: 'https://image.tmdb.org/t/p/original/quiet-bg.jpg', genres: ['Drama'], description: 'A fixture film.', imdbRating: '8.1' }]
-          : catalog === 'imdbRating' ? [{ id: 'tt1234569', type, name: 'The Test Series', releaseInfo: '2026', poster: 'https://image.tmdb.org/t/p/w500/series.jpg', background: 'https://image.tmdb.org/t/p/original/series-bg.jpg', genres: ['Drama'], description: 'A fixture series.', imdbRating: '8.4' }] : [{ id: 'tt1234569', type, name: 'The Test Series', releaseInfo: '2026', poster: 'https://image.tmdb.org/t/p/w500/series.jpg', background: 'https://image.tmdb.org/t/p/original/series-bg.jpg', genres: ['Drama'], description: 'A fixture series.', imdbRating: '8.4' }];
+          ? Array.from({ length: catalog === 'imdbRating' ? 12 : 18 }, (_, index) => ({
+              id: `tt${String(1234567 + index).padStart(7, '0')}`, type, name: index === 0 ? 'Northbound' : index === 1 ? 'Quiet Harbour' : `Popular Movie ${index + 1}`,
+              releaseInfo: String(2018 + index % 9), poster: `https://image.tmdb.org/t/p/w500/movie-${index + 1}.jpg`,
+              background: `https://image.tmdb.org/t/p/original/movie-bg-${index + 1}.jpg`, genres: index % 2 ? ['Drama'] : ['Adventure'],
+              description: 'A fixture film.', imdbRating: (7 + (index % 14) / 10).toFixed(1),
+            }))
+          : Array.from({ length: catalog === 'imdbRating' ? 12 : 18 }, (_, index) => ({
+              id: `tt${String(1234569 + index).padStart(7, '0')}`, type, name: index === 0 ? 'The Test Series' : `Popular Series ${index + 1}`,
+              releaseInfo: String(2018 + index % 9), poster: `https://image.tmdb.org/t/p/w500/series-${index + 1}.jpg`,
+              background: `https://image.tmdb.org/t/p/original/series-bg-${index + 1}.jpg`, genres: ['Drama'],
+              description: 'A fixture series.', imdbRating: (7.2 + (index % 16) / 10).toFixed(1),
+            }));
         return JSON.stringify({ metas });
       })() : undefined;
       const body = (args.client === 'tmdb' ? JSON.stringify(tmdbFixture(path, url.searchParams)) : undefined) ?? discovery ?? (args.client === 'anime' ? path.includes('/episode/list/') ? fixtures.animeEpisodes : path.includes('/episode/servers') ? fixtures.animeServers : path.includes('/mal/') ? fixtures.animeEmbed : ['/most-popular', '/top-airing', '/recently-updated', '/search'].includes(path) ? fixtures.anime : fixtures.animeDetail : entries[path] ?? (path.startsWith('/ajax/info/e/') ? episodeInfoFixture(path.split('/').at(-1) || '1') : path.startsWith('/ajax/v4/') ? fixtures.stream : path.startsWith('/watch/movie/') ? fixtures.detail.replaceAll('class=eplist', 'class=fixture-episode') : path.startsWith('/watch/') ? fixtures.detail : path.startsWith('/show/') ? catalogFixture(fixtures.catalog, url.searchParams.get('sort'), url.searchParams.get('page')) : args.client === 'flixtor' && path.startsWith('/search/') ? fixtures.catalog : '{}'));

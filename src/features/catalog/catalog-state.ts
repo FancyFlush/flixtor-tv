@@ -1,6 +1,16 @@
 import { episodeKey, finished, orderedEpisodes, titleKey, type Detail, type Title, type Viewing } from '../../domain/models';
 
 export type SearchMode = 'media' | 'anime' | 'people' | 'studios';
+export const posterLayouts = {
+  small: { columns: 8, gap: 8 },
+  medium: { columns: 6, gap: 12 },
+  large: { columns: 4, gap: 16 },
+} as const;
+export type PosterSize = keyof typeof posterLayouts;
+export function nextPosterSize(size: PosterSize): PosterSize {
+  const sizes = Object.keys(posterLayouts) as PosterSize[];
+  return sizes[(sizes.indexOf(size) + 1) % sizes.length];
+}
 export function searchMode(value: unknown): SearchMode { return value === 'anime' || value === 'people' || value === 'studios' ? value : 'media'; }
 export function catalogueKey(destination: string, query: string, sort: string, profile: string, auth: number, mode: SearchMode = 'media', animeBaseUrl = '') {
   const key = ['catalog', destination, query, sort, profile, auth] as const;

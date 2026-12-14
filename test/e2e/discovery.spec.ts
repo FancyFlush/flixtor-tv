@@ -101,7 +101,10 @@ test('View all uses server sorting and remote Up reaches the sort control', asyn
   await home(page); await activate(page, 'Movies'); await activate(page, 'View all Latest');
   await expect(page).toHaveURL(/shelf=latest/);
   await page.keyboard.press('ArrowUp'); await expect(focused(page)).toHaveText('Latest');
-  await page.keyboard.press('Enter'); await activate(page, 'Sort titles, A–Z');
+  await page.keyboard.press('Enter');
+  for (let index = 0; index < 7; index++) await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('Sort titles, A–Z');
+  await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/shelf=name/); await expect(focused(page)).toHaveText('A New Chapter');
 });
 for (const height of [720, 1080, 2160]) test(`rapid rail navigation stays inside screen-fit bounds at ${height}p`, async ({ page }) => {
