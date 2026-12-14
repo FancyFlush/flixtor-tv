@@ -75,7 +75,7 @@ function Shell(props: ParentProps) {
     if (!isPlayer() || activeScope() !== 'screen' || document.querySelector('dialog[open]')) return;
     playerBackAt = 0;
     playback.interact();
-    if (code === 23 || code === 66 || code === 85) void playback.toggle();
+    if (code === 85) void playback.toggle();
     if (code === 126) void playback.command('play');
     if (code === 127) void playback.command('pause');
     if (code === 87) void playback.nextEpisode();
@@ -155,12 +155,7 @@ function Shell(props: ParentProps) {
       return;
     }
     if (editable) return;
-    if (event.key === 'Enter') {
-      if (isPlayer() && !playback.state.menu && activeScope() === 'screen') {
-        event.preventDefault(); event.stopImmediatePropagation();
-        void playback.toggle();
-      } else event.preventDefault();
-    }
+    if (event.key === 'Enter') event.preventDefault();
     if (event.key === '/' && activeScope() === 'screen' && !isPlayer() && !profiles()) { event.preventDefault(); event.stopImmediatePropagation(); navigate('/search'); }
     if (isPlayer()) {
       if (!playback.state.controls && !playback.state.menu && activeScope() === 'screen' && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
