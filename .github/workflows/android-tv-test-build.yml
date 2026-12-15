@@ -1,0 +1,57 @@
+name: Android TV test build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Build signed APK with repository credentials
+        env:
+          TV_KEYSTORE_BASE64: ${{ secrets.TV_KEYSTORE_BASE64 }}
+          TV_STORE_PASSWORD: ${{ secrets.TV_STORE_PASSWORD }}
+          TV_KEY_PASSWORD: ${{ secrets.TV_KEY_PASSWORD }}
+          TV_KEY_ALIAS: ${{ secrets.TV_KEY_ALIAS }}
+          TV_VERSION_NAME: 1.0.6
+          TV_VERSION_CODE: 1006
+          TV_COMMIT_SHA: ${{ github.sha }}
+          TV_REPORT_URL: ${{ vars.TV_REPORT_URL }}
+          TV_TMDB_TOKEN: ${{ secrets.TMDB_READ_ACCESS_TOKEN || secrets.TMBD_API_KEY || secrets.TV_TMDB_TOKEN }}
+          TV_INTRODB_API_KEY: ${{ secrets.TV_INTRODB_API_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$TV_TMDB_TOKEN" || { echo "TMDB token secret is missing." >&2; exit 1; }
+          key_dir="$(mktemp -d)"
+          trap 'rm -rf "$key_dir"' EXIT
+          printf '%s' "$TV_KEYSTORE_BASE64" | base64 --decode > "$key_dir/release.p12"
+          chmod 600 "$key_dir/release.p12"
+          export TV_KEYSTORE="$key_dir/release.p12"
+          ./android/gradlew -p android :app:assembleRelease --console=plain
+          apk_dir=android/app/build/outputs/apk/release
+          cp "$apk_dir/app-release.apk" "$apk_dir/flixtor.apk"
+          sha256sum "$apk_dir/flixtor.apk" > "$apk_dir/flixtor.apk.sha256"
+          echo "Built FlixTor TV 1.0.6 with TMDB configured." >> "$GITHUB_STEP_SUMMARY"
+          cat "$apk_dir/flixtor.apk.sha256" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flixtor-tv-test-apk-1.0.6
+          path: |
+            android/app/build/outputs/apk/release/flixtor.apk
+            android/app/build/outputs/apk/release/flixtor.apk.sha256
+          if-no-files-found: error
+          retention-days: 7
